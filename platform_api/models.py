@@ -35,6 +35,13 @@ class Screen(models.Model):
         indexes = [models.Index(fields=["integration", "owner_id", "updated_at"])]
 
 
+class IntegrationHome(models.Model):
+    """每个接入项目共用一个首页；具体访问仍按大屏权限判断。"""
+    integration = models.OneToOneField(Integration, primary_key=True, on_delete=models.CASCADE)
+    screen = models.ForeignKey(Screen, on_delete=models.CASCADE)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
 class ScreenMember(models.Model):
     ROLES = [("viewer", "查看"), ("editor", "编辑"), ("publisher", "编辑与发布")]
     screen = models.ForeignKey(Screen, related_name="members", on_delete=models.CASCADE)
@@ -43,6 +50,36 @@ class ScreenMember(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["screen", "external_user_id"], name="unique_screen_member")]
+
+
+class LibraryComponent(models.Model):
+    """项目内共享的组件；已停用的记录保留，避免旧版本来源失效。"""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    integration = models.ForeignKey(Integration, on_delete=models.PROTECT)
+    name = models.CharField(max_length=120)
+    title = models.CharField(max_length=120)
+    owner_id = models.CharField(max_length=128)
+    revision = models.PositiveIntegerField(default=1)
+    active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["integration", "name"], name="unique_library_component_name")]
+        indexes = [models.Index(fields=["integration", "active", "updated_at"])]
+
+
+class LibraryComponentVersion(models.Model):
+    """版本只追加，画布使用时复制定义以固定渲染内容。"""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    component = models.ForeignKey(LibraryComponent, related_name="versions", on_delete=models.PROTECT)
+    number = models.PositiveIntegerField()
+    definition = models.JSONField()
+    created_by = models.CharField(max_length=128)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["component", "number"], name="unique_library_component_version")]
 
 
 class ScreenVersion(models.Model):
@@ -77,6 +114,7 @@ class Release(models.Model):
 class AuditEvent(models.Model):
     integration = models.ForeignKey(Integration, on_delete=models.PROTECT)
     screen_id = models.UUIDField(null=True)
+    component_id = models.UUIDField(null=True, blank=True)
     actor = models.CharField(max_length=128)
     action = models.CharField(max_length=40)
     request_id = models.CharField(max_length=32)

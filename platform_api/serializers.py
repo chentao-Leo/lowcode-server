@@ -27,6 +27,10 @@ class ScreenInput(StrictSerializer):
     tree = serializers.JSONField()
 
 
+class HomeInput(StrictSerializer):
+    screenId = serializers.UUIDField()
+
+
 class ScreenMetadataInput(StrictSerializer):
     name = serializers.CharField(max_length=120, required=False)
     description = serializers.CharField(max_length=1000, allow_blank=True, required=False)

@@ -2,8 +2,8 @@ from django.http import JsonResponse
 from django.urls import path, re_path
 
 from platform_api import views
+from platform_api import library
 from platform_api.openapi import OpenAPIView
-from platform_api.dev import DevSessionView
 
 
 def not_found(request):
@@ -11,10 +11,15 @@ def not_found(request):
                          "requestId": getattr(request, "request_id", "")}, status=404)
 
 urlpatterns = [
-    path("api/v1/dev/session", DevSessionView.as_view()),
     path("health", views.HealthView.as_view()),
     path("api/v1/openapi.json", OpenAPIView.as_view()),
     path("api/v1/auth/token", views.TokenView.as_view()),
+    path("api/v1/home", views.HomeView.as_view()),
+    path("api/v1/library/components", library.ComponentListView.as_view()),
+    path("api/v1/library/components/<uuid:component_id>", library.ComponentDetailView.as_view()),
+    path("api/v1/library/components/<uuid:component_id>/versions", library.ComponentVersionsView.as_view()),
+    path("api/v1/library/components/<uuid:component_id>/versions/<int:number>", library.ComponentVersionDetailView.as_view()),
+    path("api/v1/library/components/<uuid:component_id>/disable", library.ComponentDisableView.as_view()),
     path("api/v1/screens", views.ScreenListView.as_view()),
     path("api/v1/screens/import", views.ImportView.as_view()),
     path("api/v1/screens/<uuid:screen_id>", views.ScreenDetailView.as_view()),

@@ -12,12 +12,12 @@ from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
 from .authentication import ADMIN, PUBLISH, READ, WRITE, IntegrationAuthentication, issue_access_token
-from .models import Release, Screen, ScreenMember, ScreenVersion
+from .models import Integration, IntegrationHome, Release, Screen, ScreenMember, ScreenVersion
 from .permissions import get_screen, require_scope, visible_screens
 from .presentation import archive_data, release_data, screen_data, version_data
 from .responses import ApiError, success
 from .schema import validate_archive, validate_tree
-from .serializers import (ArchiveInput, DraftInput, MembersInput, ReleaseInput, RestoreInput,
+from .serializers import (ArchiveInput, DraftInput, HomeInput, MembersInput, ReleaseInput, RestoreInput,
                           ScreenInput, ScreenMetadataInput, TokenInput, VersionInput)
 from .services import audit, change_screen, create_version
 
@@ -60,6 +60,37 @@ class TokenView(APIView):
                                      "expiresIn": settings.ACCESS_TOKEN_TTL, "scopes": scopes})
         response["Cache-Control"] = "no-store"
         return response
+
+
+class HomeView(APIView):
+    """首页按项目保存；读取时不绕过大屏自身的访问权限。"""
+    def get(self, request):
+        require_scope(request, READ)
+        home = IntegrationHome.objects.filter(integration=request.user.integration).first()
+        screen = visible_screens(request).filter(pk=home.screen_id).first() if home else None
+        return success(request, {"screen": screen_data(screen, True) if screen else None,
+                                 "unavailable": bool(home and not screen)})
+
+    def put(self, request):
+        data = read_input(HomeInput, request)
+        with transaction.atomic():
+            # 锁定项目，避免多个用户并发设置时产生多个首页。
+            integration = Integration.objects.select_for_update().get(pk=request.user.integration.pk)
+            screen = get_screen(request, data["screenId"], WRITE, owner_only=True, lock=True)
+            IntegrationHome.objects.update_or_create(integration=integration, defaults={"screen": screen})
+            audit(request, screen, "home.set")
+        return success(request, {"screen": screen_data(screen, True), "unavailable": False})
+
+    def delete(self, request):
+        require_scope(request, WRITE)
+        with transaction.atomic():
+            integration = Integration.objects.select_for_update().get(pk=request.user.integration.pk)
+            home = IntegrationHome.objects.filter(integration=integration).first()
+            if home:
+                screen = get_screen(request, home.screen_id, WRITE, owner_only=True, lock=True)
+                home.delete()
+                audit(request, screen, "home.clear")
+        return success(request, {"screen": None, "unavailable": False})
 
 
 class ScreenListView(APIView):
@@ -110,6 +141,7 @@ class ScreenDetailView(APIView):
             screen = get_screen(request, screen_id, WRITE, owner_only=True, lock=True)
             change_screen(request, screen, data["expectedRevision"], deleted_at=timezone.now())
             screen.releases.filter(active=True).update(active=False, disabled_at=timezone.now())
+            IntegrationHome.objects.filter(integration=screen.integration, screen=screen).delete()
             audit(request, screen, "screen.delete")
         return success(request, {"id": str(screen.pk), "deleted": True})
 

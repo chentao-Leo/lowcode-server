@@ -58,6 +58,10 @@ SCHEMAS["ScreenSummary"] = obj({"id": UUID, "name": STRING, "description": STRIN
     ["id", "name", "description", "ownerId", "schemaVersion", "revision", "createdAt", "updatedAt"])
 SCHEMAS["ScreenDetail"] = obj({**SCHEMAS["ScreenSummary"]["properties"], "tree": TREE},
                                      SCHEMAS["ScreenSummary"]["required"] + ["tree"])
+SCHEMAS["HomeInput"] = obj({"screenId": UUID}, ["screenId"])
+# 首页可能未设置或对当前用户不可见。
+SCHEMAS["Home"] = obj({"screen": {"allOf": [ref("ScreenDetail")], "nullable": True},
+    "unavailable": {"type": "boolean"}}, ["screen", "unavailable"])
 SCHEMAS["VersionSummary"] = obj({"id": UUID, "screenId": UUID, "number": REVISION,
     "sourceRevision": REVISION, "name": STRING, "schemaVersion": STRING, "note": STRING,
     "createdBy": STRING, "createdAt": DATE},
@@ -79,6 +83,23 @@ for item in ("ScreenSummary", "VersionSummary", "Release"):
     SCHEMAS[item + "Page"] = obj({"items": {"type": "array", "items": ref(item)},
         "total": {"type": "integer", "minimum": 0}, "page": REVISION,
         "pageSize": {"type": "integer", "minimum": 1, "maximum": 100}}, ["items", "total", "page", "pageSize"])
+
+# 组件定义与画布中的 businessComponents 协议一致，服务端执行同一结构校验。
+COMPONENT_DEFINITION = {"type": "object", "description": "业务组件定义，包含 name、title、schema、props、size 和 frozen。", "additionalProperties": True}
+SCHEMAS["LibraryDefinitionInput"] = obj({"definition": COMPONENT_DEFINITION}, ["definition"])
+SCHEMAS["LibraryVersionInput"] = obj({"definition": COMPONENT_DEFINITION, "expectedRevision": REVISION}, ["definition", "expectedRevision"])
+SCHEMAS["LibraryDisableInput"] = obj({"expectedRevision": REVISION}, ["expectedRevision"])
+SCHEMAS["LibraryComponent"] = obj({"id": UUID, "name": STRING, "title": STRING, "ownerId": STRING,
+    "revision": REVISION, "active": {"type": "boolean"}, "createdAt": DATE, "updatedAt": DATE},
+    ["id", "name", "title", "ownerId", "revision", "active", "createdAt", "updatedAt"])
+SCHEMAS["LibraryVersion"] = obj({"id": UUID, "componentId": UUID, "number": REVISION,
+    "createdBy": STRING, "createdAt": DATE}, ["id", "componentId", "number", "createdBy", "createdAt"])
+SCHEMAS["LibraryVersionDetail"] = obj({**SCHEMAS["LibraryVersion"]["properties"], "definition": COMPONENT_DEFINITION},
+    SCHEMAS["LibraryVersion"]["required"] + ["definition"])
+SCHEMAS["LibraryVersionResult"] = obj({"component": ref("LibraryComponent"), "version": ref("LibraryVersionDetail")}, ["component", "version"])
+for item in ("LibraryComponent", "LibraryVersion"):
+    SCHEMAS[item + "Page"] = obj({"items": {"type": "array", "items": ref(item)}, "total": {"type": "integer", "minimum": 0},
+        "page": REVISION, "pageSize": {"type": "integer", "minimum": 1, "maximum": 100}}, ["items", "total", "page", "pageSize"])
 
 
 def operation(summary, body=None, *, created=False, public=False, basic=False, params=(), export=False, runtime=False):
@@ -108,6 +129,16 @@ PATHS = {
     "/health": {"get": operation("数据库就绪检查", public=True)},
     "/api/v1/openapi.json": {"get": {"summary": "OpenAPI 文档", "security": [], "responses": {"200": {"description": "OpenAPI 3.0 JSON"}}}},
     "/api/v1/auth/token": {"post": operation("宿主后端换取短期访问令牌", "TokenInput", basic=True)},
+    "/api/v1/home": {"get": operation("读取项目首页"), "put": operation("设置项目首页", "HomeInput"),
+        "delete": operation("清除项目首页")},
+    "/api/v1/library/components": {"get": operation("查询项目组件库", params=PAGINATION + [
+        {"in": "query", "name": "search", "schema": {"type": "string", "maxLength": 120}}]),
+        "post": operation("创建组件及首个版本", "LibraryDefinitionInput", created=True)},
+    "/api/v1/library/components/{componentId}": {"get": operation("读取组件信息")},
+    "/api/v1/library/components/{componentId}/versions": {"get": operation("查询组件版本", params=PAGINATION),
+        "post": operation("发布组件新版本", "LibraryVersionInput", created=True)},
+    "/api/v1/library/components/{componentId}/versions/{number}": {"get": operation("读取固定版本的组件定义")},
+    "/api/v1/library/components/{componentId}/disable": {"post": operation("停用组件", "LibraryDisableInput")},
     "/api/v1/screens": {
         "get": operation("分页查询可见大屏", params=PAGINATION + [
             {"in": "query", "name": "search", "schema": {"type": "string", "maxLength": 120}},
@@ -136,7 +167,9 @@ PATHS = {
 }
 for path, methods in PATHS.items():
     parameters = [{"in": "path", "name": name, "required": True, "schema": UUID}
-                  for name in ("screenId", "versionId", "releaseId") if "{" + name + "}" in path]
+                  for name in ("screenId", "versionId", "releaseId", "componentId") if "{" + name + "}" in path]
+    if "{number}" in path:
+        parameters.append({"in": "path", "name": "number", "required": True, "schema": REVISION})
     if parameters:
         methods["parameters"] = parameters
 
@@ -144,6 +177,12 @@ for path, methods in PATHS.items():
 RESPONSE_TYPES = {
     "/health": {"get": "Health"},
     "/api/v1/auth/token": {"post": "Token"},
+    "/api/v1/home": {"get": "Home", "put": "Home", "delete": "Home"},
+    "/api/v1/library/components": {"get": "LibraryComponentPage", "post": "LibraryVersionResult"},
+    "/api/v1/library/components/{componentId}": {"get": "LibraryComponent"},
+    "/api/v1/library/components/{componentId}/versions": {"get": "LibraryVersionPage", "post": "LibraryVersionResult"},
+    "/api/v1/library/components/{componentId}/versions/{number}": {"get": "LibraryVersionResult"},
+    "/api/v1/library/components/{componentId}/disable": {"post": "LibraryComponent"},
     "/api/v1/screens": {"get": "ScreenSummaryPage", "post": "ScreenDetail"},
     "/api/v1/screens/import": {"post": "ScreenDetail"},
     "/api/v1/screens/{screenId}": {"get": "ScreenDetail", "patch": "ScreenDetail", "delete": "DeletedScreen"},
