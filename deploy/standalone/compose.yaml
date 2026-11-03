@@ -1,0 +1,27 @@
+name: lowcode-standalone
+services:
+  lowcode-api:
+    image: lowcode-api:standalone
+    environment:
+      LOWCODE_DEBUG: "0"
+      LOWCODE_SECRET_KEY: ${LOWCODE_SECRET_KEY:?缺少服务密钥}
+      LOWCODE_ALLOWED_HOSTS: lowcode-api,localhost,127.0.0.1
+      LOWCODE_DB_ENGINE: sqlite
+      LOWCODE_DB_NAME: /app/.data/lowcode.sqlite3
+    volumes:
+      - ${LOWCODE_SQLITE_DIR:?缺少 SQLite 目录}:/app/.data
+    command: ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "1", "--timeout", "60", "--access-logfile", "-", "--error-logfile", "-"]
+    restart: unless-stopped
+
+  web:
+    image: lowcode-web:standalone
+    ports:
+      - "${LOWCODE_WEB_BIND:-0.0.0.0}:${LOWCODE_WEB_PORT:-18443}:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./lowcode-config.js:/usr/share/nginx/html/lowcode-config.js:ro
+      - ${LOWCODE_TLS_CERT:?缺少 HTTPS 证书}:/etc/nginx/tls/server.crt:ro
+      - ${LOWCODE_TLS_KEY:?缺少 HTTPS 私钥}:/etc/nginx/tls/server.key:ro
+    depends_on:
+      - lowcode-api
+    restart: unless-stopped
