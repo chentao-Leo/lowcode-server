@@ -184,8 +184,6 @@ Content-Type: application/json
 - 换令牌应在宿主后端完成。当前无浏览器登录接口、密码接口或宿主 Session 绑定。
 - 当前服务保存数据源配置，不执行上游查询。未来数据源执行模块应再定义连接白名单、凭据管理和查询参数协议。
 
-## 本机开发会话与宿主桥接
-
-`POST /api/v1/dev/session` 仅用于 Mock 联调：DEBUG 开启、进程中 `LOWCODE_DEV_MOCK=1`、来源为环回地址，且存在启用的 `local-mock` 项目时才签发演示用户令牌；不符合开发条件返回 404。使用 `start-mock.ps1` 准备隔离数据库和接入项目，正式环境不开放此能力。该开发辅助路由不属于公开 OpenAPI 契约。
+## 宿主会话桥接
 
 生产前端默认的 `POST /api/lowcode/session` 是接入方宿主接口，不在本后端 URL 中。它应验证宿主真实用户后再调用本服务 `/auth/token`，返回 `{status:true,data:{accessToken,expiresIn}}`。完整可改造示例见 [其他项目接入](接入其他项目.md)。
