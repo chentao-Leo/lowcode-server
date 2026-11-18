@@ -1,8 +1,12 @@
 # lowcode-server
 
-独立低代码平台使用 FastAPI、SQLAlchemy 和 SQLite。前端、后端、离线镜像、Compose 与启动脚本一起交付；登录复用接入系统的 Cookie。
+独立低代码平台使用 FastAPI、SQLAlchemy 和 SQLite。登录复用接入系统的 Cookie。
 
-## 安装与接入
+## 内网 163 更新
+
+前端和后端分别构建及更新。见[内网 163 更新步骤](deploy/internal/README.md)。
+
+## 客户安装与接入
 
 客户使用离线部署包和[部署操作文档](deploy/standalone/README.md)。在解压目录编辑 `auth.json`，配置浏览器访问地址及不同于默认值的登录状态查询地址，再执行：
 

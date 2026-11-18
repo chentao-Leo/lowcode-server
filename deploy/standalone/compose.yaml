@@ -3,7 +3,8 @@ name: ${LOWCODE_PROJECT_NAME:-lowcode}
 # 前端、初始化、API 均使用发行包内镜像；启动时不访问镜像仓库。
 x-api: &api
   image: ${LOWCODE_API_IMAGE:-lowcode-api:session-20261117-r2}
-  pull_policy: never
+  # 客户离线包默认禁止联网拉取；内部镜像仓库模式由 .env 改为 missing/always。
+  pull_policy: ${LOWCODE_PULL_POLICY:-never}
   environment:
     LOWCODE_DEBUG: "0"
     LOWCODE_SECRET_KEY: ${LOWCODE_SECRET_KEY:?缺少内部配置，请执行 sh start.sh}
@@ -44,7 +45,7 @@ services:
 
   web:
     image: ${LOWCODE_WEB_IMAGE:-lowcode-web:session-20261117-r2}
-    pull_policy: never
+    pull_policy: ${LOWCODE_PULL_POLICY:-never}
     ports:
       - "${LOWCODE_WEB_BIND:-127.0.0.1}:${LOWCODE_WEB_PORT:-18080}:80"
     volumes:

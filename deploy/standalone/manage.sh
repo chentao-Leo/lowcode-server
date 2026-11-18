@@ -3,8 +3,14 @@
 set -eu
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 action=${1:-start}
-profile=${2:-default}
-case "$profile" in default|dev|test) ;; *) echo '环境只能为 default、dev 或 test。' >&2; exit 2;; esac
+if [ "$action" = update ]; then
+  update_target=${2:-all}
+  profile=${3:-default}
+else
+  update_target=all
+  profile=${2:-default}
+fi
+case "$profile" in default|dev|test|release) ;; *) echo '环境只能为 default、dev、test 或 release。' >&2; exit 2;; esac
 suffix=""
 [ "$profile" = default ] || suffix=".$profile"
 ENV_FILE="$DIR/.env$suffix"
@@ -58,11 +64,35 @@ lock() {
   trap 'exit 143' HUP TERM
 }
 load_images() {
+  requested=${1:-all}
+  case "$requested" in all|api|web) ;; *) die '更新目标只能是 all、api 或 web。';; esac
+  image_source=$(env_value LOWCODE_IMAGE_SOURCE)
+  [ -n "$image_source" ] || image_source=offline
+  if [ "$image_source" = registry ] || [ "$image_source" = local ]; then
+    api_image=$(env_value LOWCODE_API_IMAGE)
+    web_image=$(env_value LOWCODE_WEB_IMAGE)
+    [ -n "$api_image" ] && [ -n "$web_image" ] || die '内部镜像模式必须填写前后端镜像地址。'
+    if [ "$image_source" = registry ]; then
+      case "$requested" in
+        all) docker pull "$api_image" "$web_image" ;;
+        api) docker pull "$api_image" ;;
+        web) docker pull "$web_image" ;;
+      esac
+    fi
+    case "$requested" in
+      all) docker image inspect "$api_image" "$web_image" >/dev/null 2>&1 || die '前后端镜像不可用；registry 模式请检查拉取，local 模式请先 docker load。' ;;
+      api) docker image inspect "$api_image" >/dev/null 2>&1 || die 'API 镜像不可用；local 模式请先 docker load。' ;;
+      web) docker image inspect "$web_image" >/dev/null 2>&1 || die '前端镜像不可用；local 模式请先 docker load。' ;;
+    esac
+    return
+  fi
+  [ "$image_source" = offline ] || die 'LOWCODE_IMAGE_SOURCE 只能是 offline、registry 或 local。'
   # 镜像版本属于发行包，不能被旧 .env 留在上一版；此时尚不要求已初始化。
   api_image=$(sed -n 's/^LOWCODE_API_IMAGE=//p' "$DIR/.env.example")
   web_image=$(sed -n 's/^LOWCODE_WEB_IMAGE=//p' "$DIR/.env.example")
   [ -n "$api_image" ] && [ -n "$web_image" ] || die '未配置前后端镜像版本。'
   # 本机已有同名镜像也要校验，避免旧版本或缺失清单绕过发行包核对。
+  [ "$requested" = all ] || die '客户离线包只支持整体启动，不能按单个服务更新。'
   [ -f "$DIR/SHA256SUMS" ] && [ -f "$DIR/images.lock" ] ||
     die '发行包缺少 SHA256SUMS 或 images.lock；请使用完整离线部署包。'
   (cd "$DIR" && sha256sum -c SHA256SUMS) || die '离线包完整性校验失败。'
@@ -101,7 +131,7 @@ prepare_config() {
 }
 prepare_data() {
   # 拦截本脚本管理的不同环境共用同一 SQLite 目录。
-  for config in "$DIR/.env" "$DIR/.env.dev" "$DIR/.env.test"; do
+  for config in "$DIR/.env" "$DIR/.env.dev" "$DIR/.env.test" "$DIR/.env.release"; do
     [ -f "$config" ] && [ "$config" != "$ENV_FILE" ] || continue
     other_project=$(sed -n 's/^LOWCODE_PROJECT_NAME=//p' "$config")
     [ "$other_project" != "$project" ] || die '同一部署目录中的不同环境不能使用相同 Compose 项目名。'
@@ -171,6 +201,39 @@ print("低代码配置和线程预检通过")
     dc up -d --wait --wait-timeout 120
     echo "低代码 $project 已启动；入口端口 $(env_value LOWCODE_WEB_PORT)，数据目录 $data_dir。"
     ;;
+  update)
+    # 内部镜像仓库模式只更新指定服务；客户离线包仍使用 start 整体升级。
+    image_source=$(env_value LOWCODE_IMAGE_SOURCE)
+    [ "$image_source" = registry ] || [ "$image_source" = local ] || die '单服务更新只适用于 LOWCODE_IMAGE_SOURCE=registry 或 local。'
+    case "$update_target" in
+      all)
+        exec sh "$DIR/manage.sh" start "$profile"
+        ;;
+      web)
+        need_docker
+        need_config
+        lock
+        load_images web
+        dc config --quiet
+        dc up -d --no-deps --wait web
+        echo "低代码 $project 的前端已更新；入口端口 $(env_value LOWCODE_WEB_PORT)。"
+        ;;
+      api)
+        need_docker
+        need_config
+        lock
+        load_images api
+        dc config --quiet
+        # 先做只读预检，再停止旧 API；数据库初始化使用新镜像执行。
+        dc run --rm --no-deps init python -m lowcode_api.cli preflight
+        dc stop lowcode-api
+        dc rm --force init
+        dc run --rm --no-deps init python -m lowcode_api.cli init
+        dc up -d --no-deps --wait lowcode-api
+        echo "低代码 $project 的 API 已更新；数据目录 $(env_value LOWCODE_SQLITE_DIR)。"
+        ;;
+    esac
+    ;;
   status) need_docker; need_config; dc ps -a ;;
   check) need_docker; need_config; dc run --rm --no-deps init python -m lowcode_api.cli check ;;
   logs) need_docker; need_config; dc logs --tail 100 lowcode-api web ;;
@@ -183,5 +246,5 @@ print("低代码配置和线程预检通过")
     dc exec -T lowcode-api python -m lowcode_api.cli backup --output "/app/.data/backups/lowcode-$stamp.sqlite3"
     echo "SQLite 一致性备份已保存：$data_dir/backups/lowcode-$stamp.sqlite3"
     ;;
-  *) echo '用法：sh manage.sh init|start|status|check|logs|stop|backup [default|dev|test]' >&2; exit 2 ;;
+  *) echo '用法：sh manage.sh init|start|status|check|logs|stop|backup [default|dev|test|release]；内部仓库更新：sh manage.sh update web|api|all [default|dev|test|release]' >&2; exit 2 ;;
 esac
