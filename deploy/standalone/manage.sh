@@ -1,74 +1,187 @@
 #!/bin/sh
-# 独立低代码部署入口；只管理本配置对应的服务，不操作其他项目。
+# 只管理当前低代码实例；接入参数统一读取 auth.json。
 set -eu
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-ENV_FILE="$DIR/.env"
-CONFIG_FILE="$DIR/lowcode-config.js"
+action=${1:-start}
+profile=${2:-default}
+case "$profile" in default|dev|test) ;; *) echo '环境只能为 default、dev 或 test。' >&2; exit 2;; esac
+suffix=""
+[ "$profile" = default ] || suffix=".$profile"
+ENV_FILE="$DIR/.env$suffix"
+AUTH_FILE="$DIR/auth$suffix.json"
 
-dc() { docker compose --env-file "$ENV_FILE" -f "$DIR/compose.yaml" "$@"; }
-need_config() {
-  [ -f "$ENV_FILE" ] && [ -f "$CONFIG_FILE" ] || { echo '请先执行 init 并填写配置。' >&2; exit 1; }
-}
+die() { echo "$*" >&2; exit 1; }
+# .env 按模板使用 KEY=value；读取时不 source，避免配置内容被当成 shell 执行。
 env_value() { sed -n "s/^$1=//p" "$ENV_FILE"; }
-
-case "${1:-}" in
+need_docker() {
+  command -v docker >/dev/null || die '请安装 Docker Engine。'
+  if docker compose version >/dev/null 2>&1; then
+    compose_kind=plugin
+  elif command -v docker-compose >/dev/null && docker-compose version >/dev/null 2>&1; then
+    compose_kind=standalone
+  else
+    die '未找到 Docker Compose（支持 docker compose 或 docker-compose，需支持 --wait）。'
+  fi
+  docker info >/dev/null 2>&1 || die 'Docker 未运行，或当前用户没有访问 Docker 的权限。'
+}
+compose() {
+  if [ "$compose_kind" = plugin ]; then docker compose "$@"; else docker-compose "$@"; fi
+}
+need_config() {
+  [ -f "$ENV_FILE" ] && [ -f "$AUTH_FILE" ] && [ -f "$DIR/lowcode-config.js" ] ||
+    die "配置尚未生成，请先编辑 $AUTH_FILE，再执行 sh start.sh $profile。"
+  project=$(env_value LOWCODE_PROJECT_NAME)
+  case "$project" in ''|*[!a-z0-9_-]*) die 'LOWCODE_PROJECT_NAME 只能包含小写字母、数字、连字符、下划线。';; esac
+  case "$project" in [a-z0-9]*) ;; *) die 'LOWCODE_PROJECT_NAME 必须以字母或数字开头。';; esac
+  data_dir=$(env_value LOWCODE_SQLITE_DIR)
+  case "$data_dir" in /*) ;; *) die 'LOWCODE_SQLITE_DIR 必须是专用的 Linux 绝对路径。';; esac
+  case "$data_dir" in /|/srv|/var|/home|/tmp|*/../*|*/..|*/./*|*'/replace/with/'*|*'
+'*) die '请填写低代码专用数据目录，不能使用根目录、上级目录或占位值。';; esac
+  [ ! -L "$data_dir" ] || die 'SQLite 目录不能是符号链接。'
+  secret=$(env_value LOWCODE_SECRET_KEY)
+  [ "${#secret}" -ge 32 ] && [ "$secret" != REPLACE_WITH_RANDOM_SECRET ] || die '服务密钥未生成；请先初始化配置。'
+  host_network=$(env_value LOWCODE_HOST_NETWORK)
+}
+dc() {
+  if [ -n "$host_network" ]; then
+    compose --project-name "$project" --env-file "$ENV_FILE" -f "$DIR/compose.yaml" -f "$DIR/compose.host-network.yaml" "$@"
+  else
+    compose --project-name "$project" --env-file "$ENV_FILE" -f "$DIR/compose.yaml" "$@"
+  fi
+}
+lock() {
+  # 初始化前就加锁，防止并行首次启动生成两份不同密钥。
+  lock_dir="$DIR/.lock-$profile"
+  mkdir "$lock_dir" 2>/dev/null || die "当前实例已有操作进行中：$lock_dir。"
+  trap 'rmdir "$lock_dir"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' HUP TERM
+}
+load_images() {
+  # 镜像版本属于发行包，不能被旧 .env 留在上一版；此时尚不要求已初始化。
+  api_image=$(sed -n 's/^LOWCODE_API_IMAGE=//p' "$DIR/.env.example")
+  web_image=$(sed -n 's/^LOWCODE_WEB_IMAGE=//p' "$DIR/.env.example")
+  [ -n "$api_image" ] && [ -n "$web_image" ] || die '未配置前后端镜像版本。'
+  # 本机已有同名镜像也要校验，避免旧版本或缺失清单绕过发行包核对。
+  [ -f "$DIR/SHA256SUMS" ] && [ -f "$DIR/images.lock" ] ||
+    die '发行包缺少 SHA256SUMS 或 images.lock；请使用完整离线部署包。'
+  (cd "$DIR" && sha256sum -c SHA256SUMS) || die '离线包完整性校验失败。'
+  if ! docker image inspect "$api_image" "$web_image" >/dev/null 2>&1; then
+    [ -f "$DIR/images.tar" ] || die '缺少镜像且未找到 images.tar；请使用完整离线交付包。'
+    docker load --input "$DIR/images.tar"
+  fi
+  docker image inspect "$api_image" "$web_image" >/dev/null 2>&1 || die '导入后仍未找到配置指定的镜像，请检查发行包版本。'
+  if [ -f "$DIR/images.lock" ]; then
+    for image_name in "$api_image" "$web_image"; do
+      # 新旧 Docker 可能分别返回 OCI index ID 或镜像 config ID，两者均由构建包明确记录。
+      # 仍支持旧版两列清单；重复、格式错误和未知镜像不能绕过校验。
+      expected_ids=$(awk -v name="$image_name" '
+        function digest(value) { return value ~ /^sha256:[0-9a-f]+$/ && length(value) == 71 }
+        $1 == name {
+          if ((NF != 2 && NF != 3) || !digest($2) || (NF == 3 && !digest($3))) invalid = 1
+          count++; engine = $2; config = $3
+        }
+        END { if (invalid || count != 1) exit 2; print engine "|" config }
+      ' "$DIR/images.lock") || die '镜像版本与发行包清单不一致，或清单格式无效。'
+      expected_id=${expected_ids%%|*}
+      config_id=${expected_ids#*|}
+      actual_id=$(docker image inspect --format '{{.Id}}' "$image_name")
+      if [ "$actual_id" != "$expected_id" ] &&
+          { [ -z "$config_id" ] || [ "$actual_id" != "$config_id" ]; }; then
+        die "镜像 $image_name 内容与发行包不一致，请校验包后重新 docker load。"
+      fi
+    done
+  fi
+}
+prepare_config() {
+  [ -f "$DIR/configure.py" ] || die '发行包缺少 configure.py，请使用完整部署包。'
+  # 使用包内 Python；不需要客户安装 Python，也不执行配置中的任何 shell 内容。
+  docker run --rm --network none --workdir /app --env PYTHONPATH=/app --user "$(id -u):$(id -g)" \
+    -v "$DIR:/delivery" "$api_image" python /delivery/configure.py /delivery "$profile" "$@"
+}
+prepare_data() {
+  # 拦截本脚本管理的不同环境共用同一 SQLite 目录。
+  for config in "$DIR/.env" "$DIR/.env.dev" "$DIR/.env.test"; do
+    [ -f "$config" ] && [ "$config" != "$ENV_FILE" ] || continue
+    other_project=$(sed -n 's/^LOWCODE_PROJECT_NAME=//p' "$config")
+    [ "$other_project" != "$project" ] || die '同一部署目录中的不同环境不能使用相同 Compose 项目名。'
+    other_dir=$(sed -n 's/^LOWCODE_SQLITE_DIR=//p' "$config")
+    [ "$other_dir" != "$data_dir" ] || die '开发、测试和其他实例不能共用 SQLite 目录。'
+  done
+  if [ ! -d "$data_dir" ]; then
+    mkdir -p -- "$data_dir"
+    # 只修改本次新建的专用目录，不递归改已有数据的属主和权限。
+    chown 10001:10001 "$data_dir" || die '请由有权限的部署用户创建专用数据目录，属主为 10001:10001。'
+    chmod 700 "$data_dir"
+  fi
+  resolved_dir=$(readlink -f "$data_dir")
+  [ "$resolved_dir" = "$data_dir" ] || die '数据目录包含符号链接或不规范路径，请填写解析后的绝对路径。'
+  if [ ! -f "$data_dir/lowcode.sqlite3" ]; then
+    [ -z "$(find "$data_dir" -mindepth 1 -maxdepth 1 -print -quit)" ] ||
+      die '数据目录非空且没有 lowcode.sqlite3，禁止隐式创建空库。'
+  fi
+  # 旧容器可能没有新版标签，逐个检查运行容器的数据挂载，避免迁移时同库双写。
+  for candidate in $(docker ps -q); do
+    candidate_mount=$(docker inspect --format '{{if .Config.Labels}}{{index .Config.Labels "com.docker.compose.project"}}{{end}}|{{range .Mounts}}{{if eq .Destination "/app/.data"}}{{.Source}}{{end}}{{end}}' "$candidate" 2>/dev/null) || continue
+    owner_project=${candidate_mount%%|*}
+    source_dir=${candidate_mount#*|}
+    if [ "$owner_project" = "$project" ] && [ -n "$source_dir" ] && [ "$source_dir" != "$data_dir" ]; then
+      die '已有同名低代码实例正在使用另一数据库目录；请保留原数据路径，未停止原服务。'
+    fi
+    if [ "$source_dir" = "$data_dir" ] && [ "$owner_project" != "$project" ]; then
+      die 'SQLite 目录仍被其他运行容器使用，请先核对并停止对应旧低代码实例，未自动停止任何服务。'
+    fi
+  done
+}
+case "$action" in
   init)
-    [ ! -e "$ENV_FILE" ] && [ ! -e "$CONFIG_FILE" ] || { echo '配置已存在，未覆盖。' >&2; exit 1; }
-    command -v openssl >/dev/null || { echo '需要 OpenSSL 来生成服务密钥。' >&2; exit 1; }
-    umask 077
-    secret=$(openssl rand -hex 48)
-    sed "s/REPLACE_WITH_RANDOM_SECRET/$secret/" "$DIR/.env.example" > "$ENV_FILE"
-    cp "$DIR/lowcode-config.example.js" "$CONFIG_FILE"
-    chmod 600 "$ENV_FILE"
-    chmod 644 "$CONFIG_FILE"
-    echo '配置已创建：请填写 .env 的证书路径，并在 lowcode-config.js 中填写项目来源。'
+    need_docker
+    lock
+    load_images
+    prepare_config --prepare-only
+    echo "请编辑 $AUTH_FILE 的实际系统地址；配置后执行 sh start.sh $profile。"
     ;;
   start)
+    need_docker
+    lock
+    load_images
+    prepare_config
     need_config
-    if grep -q '^LOWCODE_SECRET_KEY=REPLACE_WITH_RANDOM_SECRET$' "$ENV_FILE"; then
-      echo '服务密钥尚未生成，请检查初始化配置。' >&2
-      exit 1
-    fi
-    cert=$(env_value LOWCODE_TLS_CERT); key=$(env_value LOWCODE_TLS_KEY); data_dir=$(env_value LOWCODE_SQLITE_DIR)
-    case "$cert:$key:$data_dir" in *'/replace/with/'*|*REPLACE_WITH_RANDOM_SECRET*) echo '请先填写有效的证书及数据目录。' >&2; exit 1;; esac
-    for path in "$cert" "$key" "$data_dir"; do
-      case "$path" in /*) ;; *) echo '证书和数据目录必须填写 Linux 绝对路径。' >&2; exit 1;; esac
-    done
-    [ -f "$cert" ] && [ -f "$key" ] || { echo '未找到证书或私钥文件。' >&2; exit 1; }
-    [ ! -L "$data_dir" ] || { echo 'SQLite 目录不能是符号链接。' >&2; exit 1; }
-    if [ ! -d "$data_dir" ]; then
-      mkdir -p -- "$data_dir"
-      # 只修改本次创建的专用目录，绝不递归修改已有目录。
-      chown 10001:10001 "$data_dir"
-      chmod 700 "$data_dir"
-    fi
+    prepare_data
+    [ -z "$host_network" ] || docker network inspect "$host_network" >/dev/null 2>&1 || die '现有系统 Docker 网络不存在，未创建或修改现有系统网络。'
     dc config --quiet
-    if [ ! -e "$data_dir/lowcode.sqlite3" ]; then
-      [ -z "$(find "$data_dir" -mindepth 1 -maxdepth 1 -print -quit)" ] || { echo '数据目录非空且没有预期数据库，请先检查。' >&2; exit 1; }
-      echo '初始化新的 SQLite 数据库。'
-      dc run --rm --no-deps lowcode-api python manage.py migrate
-    fi
-    dc up -d
-    echo '服务已启动；请用配置的 HTTPS 地址访问 /health 检查数据库。'
+    # 先验证配置及默认安全配置下的真实线程能力，避免旧 Docker/内核不兼容时停掉原服务。
+    dc run --rm --no-deps init python -c '
+import threading
+from lowcode_api.settings import load_settings
+load_settings()
+worker = threading.Thread(target=lambda: None)
+worker.start()
+worker.join(timeout=5)
+if worker.is_alive():
+    raise RuntimeError("低代码运行环境线程检查未完成，请核对镜像与 Docker/内核兼容性")
+print("低代码配置和线程预检通过")
+'
+    # 在停止旧服务之前验数据库与 namespace；失败时保留当前运行服务。
+    dc run --rm --no-deps init python -m lowcode_api.cli preflight
+    dc stop web lowcode-api
+    # 移除已结束的一次性任务，保证本次只初始化一次；数据全在 bind 目录，不删除卷。
+    dc rm --force init
+    # init 自带持久备份和副本结构验收，再按依赖启动 API/web。
+    dc up -d --wait --wait-timeout 120
+    echo "低代码 $project 已启动；入口端口 $(env_value LOWCODE_WEB_PORT)，数据目录 $data_dir。"
     ;;
-  project)
+  status) need_docker; need_config; dc ps -a ;;
+  check) need_docker; need_config; dc run --rm --no-deps init python -m lowcode_api.cli check ;;
+  logs) need_docker; need_config; dc logs --tail 100 lowcode-api web ;;
+  stop) need_docker; need_config; lock; dc stop ;;
+  backup)
+    need_docker
     need_config
-    slug=${2:-}; project_name=${3:-$slug}
-    case "$slug" in ''|*[!A-Za-z0-9_-]*) echo '项目标识只能使用字母、数字、下划线或连字符。' >&2; exit 1;; esac
-    [ "${#slug}" -le 64 ] || { echo '项目标识最多 64 个字符。' >&2; exit 1; }
-    mkdir -p "$DIR/secrets"
-    chmod 700 "$DIR/secrets"
-    credential_file="$DIR/secrets/$slug.txt"
-    [ ! -e "$credential_file" ] || { echo '凭据文件已存在，未覆盖或轮换。' >&2; exit 1; }
-    umask 077
-    set -C
-    if ! dc exec -T lowcode-api python manage.py create_integration "$slug" --name "$project_name" > "$credential_file"; then
-      # 输出中断时项目可能已经创建；保留文件，避免误删唯一可恢复的凭据。
-      echo "创建未完成，请检查服务和项目状态；输出文件保留在 $credential_file，未自动轮换密钥。" >&2
-      exit 1
-    fi
-    echo "项目凭据已写入：$credential_file；请仅通过安全渠道交给项目后端。"
+    lock
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    dc exec -T lowcode-api python -m lowcode_api.cli backup --output "/app/.data/backups/lowcode-$stamp.sqlite3"
+    echo "SQLite 一致性备份已保存：$data_dir/backups/lowcode-$stamp.sqlite3"
     ;;
-  status) need_config; dc ps ;;
-  *) echo '用法：sh manage.sh init | start | status | project 项目标识 [项目名称]' >&2; exit 2 ;;
+  *) echo '用法：sh manage.sh init|start|status|check|logs|stop|backup [default|dev|test]' >&2; exit 2 ;;
 esac

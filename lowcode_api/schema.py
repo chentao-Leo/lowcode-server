@@ -3,24 +3,25 @@ import copy
 import json
 import math
 
-from django.conf import settings
+from types import SimpleNamespace
 
-from .parsers import check_json_depth
-from .responses import ApiError
+
+from .errors import ApiError
 
 PROTOCOL_VERSION = "1.0.0"
 FILE_KIND = "lcd-project"
 
 
-def validate_tree(raw):
+def validate_tree(raw, settings=None):
+    settings = settings or SimpleNamespace(max_schema_bytes=2097152, max_nodes=20000, max_node_depth=64, max_json_depth=128)
     if not isinstance(raw, dict) or raw.get("componentName") != "Page":
         raise ApiError("INVALID_SCHEMA", "页面根节点必须是 Page 对象")
-    check_json_depth(raw)
+    check_json_depth(raw, settings.max_json_depth)
     try:
         encoded = json.dumps(raw, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (ValueError, TypeError, RecursionError):
         raise ApiError("INVALID_SCHEMA", "页面必须是有限数值组成的合法 JSON")
-    if len(encoded) > settings.MAX_SCHEMA_BYTES:
+    if len(encoded) > settings.max_schema_bytes:
         raise ApiError("PAYLOAD_TOO_LARGE", "页面配置超过大小限制", 413)
     tree = copy.deepcopy(raw)
     tree.pop("previewProps", None)
@@ -67,7 +68,7 @@ def validate_tree(raw):
         while stack:
             node, depth = stack.pop()
             total += 1
-            if total > settings.MAX_NODES or depth > settings.MAX_NODE_DEPTH:
+            if total > settings.max_nodes or depth > settings.max_node_depth:
                 raise ApiError("SCHEMA_LIMIT_EXCEEDED", "页面节点数量或层级超过限制")
             if not isinstance(node, dict) or not isinstance(node.get("componentName"), str) or not node["componentName"].strip():
                 raise ApiError("INVALID_SCHEMA", "节点必须具有非空 componentName")
@@ -124,7 +125,7 @@ def validate_tree(raw):
     return tree
 
 
-def validate_archive(archive):
+def validate_archive(archive, settings=None):
     if not isinstance(archive, dict) or archive.get("kind") != FILE_KIND:
         raise ApiError("INVALID_ARCHIVE", "不是 lcd-project 存档")
     if archive.get("version") != PROTOCOL_VERSION:
@@ -136,4 +137,16 @@ def validate_archive(archive):
     if saved_at is not None and (isinstance(saved_at, bool) or not isinstance(saved_at, (int, float))
                                  or not math.isfinite(saved_at) or saved_at < 0):
         raise ApiError("INVALID_ARCHIVE", "savedAt 必须是非负毫秒时间戳")
-    return name.strip(), validate_tree(archive.get("tree"))
+    return name.strip(), validate_tree(archive.get("tree"), settings)
+
+
+def check_json_depth(value, max_depth=128):
+    stack = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > max_depth:
+            raise ApiError("SCHEMA_TOO_DEEP", "JSON 嵌套层级超过限制")
+        if isinstance(item, dict):
+            stack.extend((child, depth + 1) for child in item.values())
+        elif isinstance(item, list):
+            stack.extend((child, depth + 1) for child in item)

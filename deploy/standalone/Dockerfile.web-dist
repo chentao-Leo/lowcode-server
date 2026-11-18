@@ -1,0 +1,5 @@
+# 仅供构建机打包已完成 typecheck/build 验证的完整 dist；客户无需运行构建。
+ARG NGINX_IMAGE=nginx:1.27-alpine
+FROM ${NGINX_IMAGE}
+COPY . /usr/share/nginx/html
+EXPOSE 80

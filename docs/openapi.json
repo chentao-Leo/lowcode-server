@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "独立低代码服务 API",
-    "version": "0.1.0",
-    "description": "无登录页，宿主后端以 Basic 项目凭证换取 Bearer 短期令牌。所有路径均不带末尾斜杠。"
+    "version": "0.2.0",
+    "description": "现有系统同源 Cookie 会话认证；GET /api/v1/auth/me 初始化用户与 CSRF。写请求携带 X-Lowcode-CSRF，无登录页和访问令牌交换。"
   },
   "paths": {
     "/health": {
@@ -115,124 +115,12 @@
         }
       }
     },
-    "/api/v1/auth/token": {
-      "post": {
-        "summary": "宿主后端换取短期访问令牌",
-        "security": [
-          {
-            "integrationBasic": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "成功",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ResponseToken"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "输入校验失败",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "认证失败",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "权限不足",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "不存在或不可见",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "修订号冲突",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "请求过大",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "请求限流",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "数据库暂不可用",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TokenInput"
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/home": {
       "get": {
         "summary": "读取项目首页",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": []
           }
         ],
         "responses": {
@@ -332,7 +220,8 @@
         "summary": "设置项目首页",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": [],
+            "csrfHeader": []
           }
         ],
         "responses": {
@@ -442,7 +331,8 @@
         "summary": "清除项目首页",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": [],
+            "csrfHeader": []
           }
         ],
         "responses": {
@@ -544,7 +434,7 @@
         "summary": "查询项目组件库",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": []
           }
         ],
         "responses": {
@@ -673,7 +563,8 @@
         "summary": "创建组件及首个版本",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": [],
+            "csrfHeader": []
           }
         ],
         "responses": {
@@ -785,7 +676,7 @@
         "summary": "读取组件信息",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": []
           }
         ],
         "responses": {
@@ -898,7 +789,7 @@
         "summary": "查询组件版本",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": []
           }
         ],
         "responses": {
@@ -1019,7 +910,8 @@
         "summary": "发布组件新版本",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": [],
+            "csrfHeader": []
           }
         ],
         "responses": {
@@ -1142,7 +1034,7 @@
         "summary": "读取固定版本的组件定义",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": []
           }
         ],
         "responses": {
@@ -1264,7 +1156,8 @@
         "summary": "停用组件",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": [],
+            "csrfHeader": []
           }
         ],
         "responses": {
@@ -1387,7 +1280,7 @@
         "summary": "分页查询可见大屏",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": []
           }
         ],
         "responses": {
@@ -1531,7 +1424,8 @@
         "summary": "创建大屏",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": [],
+            "csrfHeader": []
           }
         ],
         "responses": {
@@ -1643,7 +1537,8 @@
         "summary": "将 lcd-project 存档导入为新大屏",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": [],
+            "csrfHeader": []
           }
         ],
         "responses": {
@@ -1755,7 +1650,7 @@
         "summary": "读取大屏及草稿树",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": []
           }
         ],
         "responses": {
@@ -1855,7 +1750,8 @@
         "summary": "更新名称或说明",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": [],
+            "csrfHeader": []
           }
         ],
         "responses": {
@@ -1965,7 +1861,8 @@
         "summary": "软删除大屏并下线所有发布",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": [],
+            "csrfHeader": []
           }
         ],
         "responses": {
@@ -2089,7 +1986,8 @@
         "summary": "按修订号保存草稿",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": [],
+            "csrfHeader": []
           }
         ],
         "responses": {
@@ -2212,7 +2110,7 @@
         "summary": "所有者或项目管理员查询成员",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": []
           }
         ],
         "responses": {
@@ -2312,7 +2210,8 @@
         "summary": "替换大屏成员列表",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": [],
+            "csrfHeader": []
           }
         ],
         "responses": {
@@ -2435,7 +2334,7 @@
         "summary": "下载兼容前端的原生存档 JSON",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": []
           }
         ],
         "responses": {
@@ -2548,7 +2447,7 @@
         "summary": "分页查询历史版本",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": []
           }
         ],
         "responses": {
@@ -2669,7 +2568,8 @@
         "summary": "从指定修订号创建不可变快照",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": [],
+            "csrfHeader": []
           }
         ],
         "responses": {
@@ -2792,7 +2692,7 @@
         "summary": "读取历史版本",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": []
           }
         ],
         "responses": {
@@ -2914,7 +2814,8 @@
         "summary": "恢复历史版本为新草稿",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": [],
+            "csrfHeader": []
           }
         ],
         "responses": {
@@ -3046,7 +2947,7 @@
         "summary": "分页查询发布记录",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": []
           }
         ],
         "responses": {
@@ -3167,7 +3068,8 @@
         "summary": "发布历史快照并绑定渲染器版本",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": [],
+            "csrfHeader": []
           }
         ],
         "responses": {
@@ -3290,7 +3192,8 @@
         "summary": "幂等下线发布",
         "security": [
           {
-            "accessToken": []
+            "hostCookie": [],
+            "csrfHeader": []
           }
         ],
         "responses": {
@@ -3411,10 +3314,10 @@
       "get": {
         "summary": "读取发布快照供渲染器使用",
         "security": [
-          {},
           {
-            "accessToken": []
-          }
+            "hostCookie": []
+          },
+          {}
         ],
         "responses": {
           "200": {
@@ -3533,19 +3436,120 @@
           }
         }
       ]
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "summary": "读取现有系统当前身份与低代码权限",
+        "description": "同时返回 csrfToken；不创建独立登录态，不接受客户端提交用户或角色。",
+        "security": [
+          {
+            "hostCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "当前会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "data",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "user",
+                        "integration",
+                        "scopes",
+                        "csrfToken"
+                      ],
+                      "properties": {
+                        "user": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "username": {
+                              "type": "string"
+                            },
+                            "roles": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        },
+                        "integration": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "slug": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "scopes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "csrfToken": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "现有系统未登录"
+          },
+          "403": {
+            "description": "权限或来源不允许"
+          },
+          "503": {
+            "description": "现有系统不可用或接入配置错误"
+          }
+        }
+      }
     }
   },
   "components": {
     "securitySchemes": {
-      "integrationBasic": {
-        "type": "http",
-        "scheme": "basic",
-        "description": "仅在宿主后端保存项目密钥"
+      "hostCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "sessionid",
+        "description": "现有系统已有会话 Cookie；服务端通过预设现有系统身份接口验证。"
       },
-      "accessToken": {
-        "type": "http",
-        "scheme": "bearer",
-        "description": "Django 签名的不透明短期令牌，不是 JWT"
+      "csrfHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Lowcode-CSRF",
+        "description": "GET /api/v1/auth/me 返回的 csrfToken，写请求必须携带。"
       }
     },
     "schemas": {
@@ -3607,36 +3611,6 @@
           "status",
           "data",
           "requestId"
-        ],
-        "additionalProperties": false
-      },
-      "TokenInput": {
-        "type": "object",
-        "properties": {
-          "externalUserId": {
-            "type": "string",
-            "maxLength": 128
-          },
-          "scopes": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 4,
-            "items": {
-              "type": "string",
-              "enum": [
-                "screens:read",
-                "screens:write",
-                "screens:publish",
-                "screens:admin"
-              ]
-            },
-            "default": [
-              "screens:read"
-            ]
-          }
-        },
-        "required": [
-          "externalUserId"
         ],
         "additionalProperties": false
       },
@@ -4212,38 +4186,6 @@
         ],
         "additionalProperties": false
       },
-      "Token": {
-        "type": "object",
-        "properties": {
-          "accessToken": {
-            "type": "string"
-          },
-          "tokenType": {
-            "type": "string",
-            "enum": [
-              "Bearer"
-            ]
-          },
-          "expiresIn": {
-            "type": "integer",
-            "minimum": 60,
-            "maximum": 3600
-          },
-          "scopes": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "accessToken",
-          "tokenType",
-          "expiresIn",
-          "scopes"
-        ],
-        "additionalProperties": false
-      },
       "Members": {
         "type": "object",
         "properties": {
@@ -4674,29 +4616,6 @@
         ],
         "additionalProperties": false
       },
-      "ResponseToken": {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "boolean",
-            "enum": [
-              true
-            ]
-          },
-          "data": {
-            "$ref": "#/components/schemas/Token"
-          },
-          "requestId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "status",
-          "data",
-          "requestId"
-        ],
-        "additionalProperties": false
-      },
       "ResponseHome": {
         "type": "object",
         "properties": {
@@ -5020,5 +4939,10 @@
         "additionalProperties": false
       }
     }
-  }
+  },
+  "security": [
+    {
+      "hostCookie": []
+    }
+  ]
 }

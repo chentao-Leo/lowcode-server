@@ -1,0 +1,6 @@
+{
+  "_comment": "开发接入预设：复用现有登录会话，接口返回低代码标准角色，保留原开发 namespace 与 SQLite。",
+  "session_url": "http://csm-dev:9000/system/lowcode/auth-check/",
+  "site_origin": "https://172.30.1.163:38201",
+  "integration": {"slug": "csm-dev", "name": "CSM开发", "allow_admin": false, "allow_public": false}
+}

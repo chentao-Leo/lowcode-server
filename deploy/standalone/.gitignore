@@ -1,3 +1,11 @@
 .env
+.env.dev
+.env.test
+auth.json
+auth.dev.json
+auth.test.json
 lowcode-config.js
-secrets/
+images.tar
+images.lock
+SHA256SUMS
+.lock-*

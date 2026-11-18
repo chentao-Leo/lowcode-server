@@ -1,0 +1,17 @@
+# 只连接已有现有系统网络，不创建、修改或删除该网络。
+services:
+  init:
+    networks:
+      - host
+  lowcode-api:
+    networks:
+      - host
+  web:
+    networks:
+      host:
+        aliases:
+          - ${LOWCODE_PROJECT_NAME:-lowcode}-web
+networks:
+  host:
+    external: true
+    name: ${LOWCODE_HOST_NETWORK:?缺少已有现有系统网络名}
