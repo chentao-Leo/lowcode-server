@@ -48,4 +48,18 @@ def build_openapi(app):
                         "integration": {"type": "object", "properties": {k: {"type": "string"} for k in ("id", "slug", "name")}},
                         "scopes": {"type": "array", "items": {"type": "string"}}, "csrfToken": {"type": "string"}}}}}}}},
             **{str(code): {"description": message} for code, message in ((401, "现有系统未登录"), (403, "权限或来源不允许"), (503, "现有系统不可用或接入配置错误"))}}}}
+    # 可选上下文只防止旧编辑页面跨环境操作，不替代 Cookie 身份或对象权限。
+    for path, operations in document["paths"].items():
+        if not path.startswith("/api/v1/") or path == "/api/v1/openapi.json" or "/runtime/releases/" in path:
+            continue
+        for method, operation in operations.items():
+            if method not in ("get", "post", "put", "patch", "delete", "head", "options"):
+                continue
+            operation.setdefault("parameters", []).append({
+                "name": "X-Lowcode-Integration", "in": "header", "required": False,
+                "schema": {"type": "string"},
+                "description": "编辑器首次 auth/me 返回的 integration.slug + ':' + integration.id；页面存续期间固定，环境变化返回 409 INTEGRATION_CHANGED。"})
+            conflict = operation.setdefault("responses", {}).setdefault("409", {})
+            conflict["description"] = (conflict.get("description", "数据冲突")
+                                       + "；编辑页面所属环境已变化（INTEGRATION_CHANGED）")
     return document

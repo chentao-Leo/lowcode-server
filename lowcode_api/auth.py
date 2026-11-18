@@ -272,12 +272,32 @@ async def host_identity(request: Request, settings: Settings, cookies: dict[str,
     """每次请求独立 Cookie 容器；不跨请求缓存认证或共享 HTTP Cookie jar。"""
     # transport 只由进程内测试注入，HTTP 请求参数不能改变回源地址或传输对象。
     transport = getattr(request.app.state, "auth_transport", None)
+    # 证明模式不接收远程会话 Cookie，但首次登录仍需给浏览器设置本地 CSRF 绑定值。
+    request.state.renewal_headers = []
+    headers = {"Cookie": cookie_header(cookies), "Accept": "application/json"}
+    proof = request.headers.get("x-lowcode-csm-proof")
+    if proof is not None:
+        # 证明只交给部署指定的 CSM 身份接口验签；客户端不能覆盖回源地址或请求目标。
+        if not proof or len(proof) > 8192 or not re.fullmatch(r"[A-Za-z0-9_.:\-]+", proof):
+            raise ApiError("UNAUTHENTICATED", "现有系统会话证明无效，请重新登录", 401)
+        try:
+            raw_path = request.scope.get("raw_path", request.url.path.encode("utf-8"))
+            target = raw_path.decode("ascii")
+            query = request.scope.get("query_string", b"")
+            if query:
+                target += "?" + query.decode("ascii")
+        except UnicodeError:
+            raise ApiError("UNAUTHENTICATED", "现有系统会话证明的请求目标无效", 401) from None
+        headers.update({"X-Lowcode-CSM-Proof": proof,
+                        "X-Lowcode-Request-Method": request.method,
+                        "X-Lowcode-Request-Path": target})
     try:
         async with httpx.AsyncClient(timeout=settings.auth.timeout_seconds, follow_redirects=False,
                                      trust_env=False, transport=transport) as client:
-            async with client.stream("GET", settings.auth.check_url, headers={
-                    "Cookie": cookie_header(cookies), "Accept": "application/json"}) as response:
-                keep_renewals(request, response.headers, settings, cookies)
+            async with client.stream("GET", settings.auth.check_url, headers=headers) as response:
+                if proof is None:
+                    keep_renewals(request, response.headers, settings, cookies)
+                # 本机证明使用本机 Redis，服务器对该 Cookie 的删除/续期不能覆盖本机登录。
                 if response.status_code == 401:
                     raise ApiError("UNAUTHENTICATED", "现有系统登录已失效，请重新登录", 401)
                 if response.status_code == 403:
@@ -376,6 +396,10 @@ async def authenticate(request: Request, session: Session) -> Principal:
         Integration.slug == settings.integration_slug, Integration.enabled.is_(True)))
     if integration is None:
         raise ApiError("INTEGRATION_UNAVAILABLE", "低代码接入项目未初始化或已停用", 503)
+    # 编辑页面绑定首次加载的项目；环境切换后先拒绝旧页面，避免重试写入另一套 SQLite。
+    expected_integration = request.headers.get("x-lowcode-integration")
+    if expected_integration is not None and expected_integration != f"{integration.slug}:{integration.id}":
+        raise ApiError("INTEGRATION_CHANGED", "低代码环境已切换，请切回原环境保存当前修改，或重新打开页面进入新环境", 409)
     principal = Principal(integration, subject, scopes, username, roles)
     binding = (browser_csrf_binding(request, settings) if settings.auth.forward_all_cookies
                else cookies[settings.auth.session_cookie])
