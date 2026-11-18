@@ -22,7 +22,7 @@ services:
       - ./python-deps:/opt/lowcode-deps:ro
       - ${LOWCODE_SQLITE_DIR:?缺少 SQLite 专用目录}:/app/.data
       - ${LOWCODE_AUTH_CONFIG:?缺少接入配置}:/app/config/auth.json:ro
-    networks: [lowcode]
+    networks: [lowcode, csm]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 5s
@@ -56,3 +56,7 @@ services:
 networks:
   lowcode:
     name: ${LOWCODE_PROJECT_NAME:?缺少 Compose 项目名}-network
+  # 各环境复用 .env 中指定的 CSM 网络，供低代码 API 校验 CSM 登录。
+  csm:
+    external: true
+    name: ${LOWCODE_HOST_NETWORK:?缺少已有 CSM Docker 网络名}
