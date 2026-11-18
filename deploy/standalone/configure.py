@@ -40,25 +40,6 @@ def env_values(path: Path) -> dict[str, str]:
     return values
 
 
-def image_values(defaults: dict[str, str], current: dict[str, str]) -> tuple[str, str, str]:
-    """选择客户离线镜像、内部仓库镜像或 163 已加载的本地镜像。"""
-    source = current.get("LOWCODE_IMAGE_SOURCE", defaults.get("LOWCODE_IMAGE_SOURCE", "offline"))
-    if source not in ("offline", "registry", "local"):
-        fail("LOWCODE_IMAGE_SOURCE 只能是 offline、registry 或 local")
-    if source in ("registry", "local"):
-        api_image = current.get("LOWCODE_API_IMAGE", "")
-        web_image = current.get("LOWCODE_WEB_IMAGE", "")
-        if not api_image or not web_image:
-            fail("内部镜像模式必须填写 LOWCODE_API_IMAGE 和 LOWCODE_WEB_IMAGE")
-        pull_policy = current.get("LOWCODE_PULL_POLICY", "always" if source == "registry" else "never")
-        allowed = ("missing", "always") if source == "registry" else ("never", "missing")
-        if pull_policy not in allowed:
-            choices = "missing 或 always" if source == "registry" else "never 或 missing"
-            fail("内部镜像模式的 LOWCODE_PULL_POLICY 只能是 " + choices)
-        return source, api_image, web_image
-    return "offline", defaults["LOWCODE_API_IMAGE"], defaults["LOWCODE_WEB_IMAGE"]
-
-
 def write_private(path: Path, content: str):
     """先写专用临时文件再原子替换；重启不重建密钥。"""
     temporary = path.with_name(path.name + ".new-" + secrets.token_hex(6))
@@ -111,20 +92,14 @@ def validate_deploy(value) -> dict[str, str]:
     return result
 
 
-def configure(directory: Path, profile: str, prepare_only: bool = False):
-    if profile not in ("default", "dev", "test", "release"):
-        fail("环境只能为 default、dev、test 或 release")
-    suffix = "" if profile == "default" else "." + profile
-    auth_file = directory / ("auth" + suffix + ".json")
-    env_file = directory / (".env" + suffix)
-    # 163 的 release 沿用原测试环境数据；必须先迁移既有配置，防止隐式创建新库。
-    if profile == "release" and not env_file.is_file():
-        fail("请先准备原测试环境迁移后的 .env.release，不能自动生成 release 配置")
+def configure(directory: Path, prepare_only: bool = False):
+    auth_file = directory / "auth.json"
+    env_file = directory / ".env"
     if not auth_file.is_file():
         # 丢失会话配置时不猜测、不悄悄重新生成到已有数据库。
         if env_file.exists():
             fail(auth_file.name + " 已丢失；请恢复原配置，未重新生成或启动服务")
-        template = directory / ("auth.example.json" if profile == "default" else "presets/csm-" + profile + ".json")
+        template = directory / "auth.example.json"
         auth_file.write_text(template.read_text(encoding="utf-8-sig"), encoding="utf-8", newline="\n")
         auth_file.chmod(0o644)
     try:
@@ -137,24 +112,12 @@ def configure(directory: Path, profile: str, prepare_only: bool = False):
     template_file = directory / ".env.example"
     defaults = env_values(template_file)
     current = env_values(env_file)
-    if profile in ("dev", "test"):
-        defaults.update({
-            "LOWCODE_PROJECT_NAME": "lowcode-" + profile,
-            "LOWCODE_SQLITE_DIR": "/srv/lowcode-" + profile + "/data",
-            "LOWCODE_INTEGRATION_SLUG": "csm-" + profile,
-            "LOWCODE_INTEGRATION_NAME": "CSM开发" if profile == "dev" else "CSM测试",
-            "LOWCODE_WEB_PORT": "18083" if profile == "dev" else "18082",
-            "LOWCODE_WEB_BIND": "172.30.1.163",
-            "LOWCODE_HOST_NETWORK": "scanmaster-dev" if profile == "dev" else "scanmaster",
-        })
-    # 升级时沿用已有实例标识、数据库和密钥。客户离线包同步发行版本；
-    # 内部仓库模式保留 .env 中的镜像标签，由更新脚本按服务替换。
+    # 升级沿用现有实例和密钥，镜像版本始终取自移交的离线包。
     values = defaults | current
-    source, api_image, web_image = image_values(defaults, current)
-    values["LOWCODE_IMAGE_SOURCE"] = source
-    values["LOWCODE_API_IMAGE"] = api_image
-    values["LOWCODE_WEB_IMAGE"] = web_image
-    values["LOWCODE_PULL_POLICY"] = "never" if source == "offline" else current.get("LOWCODE_PULL_POLICY", "always")
+    for legacy_key in ("LOWCODE_IMAGE_SOURCE", "LOWCODE_PULL_POLICY"):
+        values.pop(legacy_key, None)
+    for image_key in ("LOWCODE_API_IMAGE", "LOWCODE_WEB_IMAGE"):
+        values[image_key] = defaults[image_key]
     if not current:
         values["LOWCODE_SECRET_KEY"] = secrets.token_hex(48)
         if "LOWCODE_PROJECT_NAME" in overrides and "LOWCODE_SQLITE_DIR" not in overrides:
@@ -200,7 +163,9 @@ def configure(directory: Path, profile: str, prepare_only: bool = False):
 
 if __name__ == "__main__":
     try:
-        configure(Path(sys.argv[1]), sys.argv[2], "--prepare-only" in sys.argv[3:])
+        if len(sys.argv) < 2 or sys.argv[2:] not in ([], ["--prepare-only"]):
+            fail("用法：configure.py 交付包目录 [--prepare-only]")
+        configure(Path(sys.argv[1]), prepare_only="--prepare-only" in sys.argv[2:])
     except (ValueError, OSError, KeyError) as error:
         print("低代码配置未通过：" + str(error), file=sys.stderr)
         sys.exit(1)

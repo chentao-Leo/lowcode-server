@@ -1,14 +1,16 @@
-# 低代码部署操作文档
+# 客户低代码部署
 
-部署包已包含前端、FastAPI 后端、离线镜像和启动脚本。服务器需要 Linux amd64、Docker Engine，以及支持 `--wait` 的 Docker Compose（`docker compose` 或 `docker-compose`）。部署账号需能使用 Docker，并创建低代码数据目录。
+每份部署包默认运行一个低代码实例，包含前端、FastAPI 后端、离线镜像和启动脚本。服务器需要 Linux amd64、Docker Engine，以及支持 `--wait` 的 Docker Compose（`docker compose` 或 `docker-compose`）。部署账号需能使用 Docker，并创建低代码数据目录。
 
 本文的“现有系统”指准备接入低代码的业务系统。低代码复用它的登录 Cookie，不需要另做登录页，也不需要额外的认证证书、公钥或令牌交换。
 
 ## 1. 解压，编辑一份配置
 
+把示例中的 `v1.0.0` 换成收到的包的版本号：
+
 ```sh
-tar -xzf lowcode-session-20261117-r2.tar.gz
-cd lowcode-session-20261117-r2
+tar -xzf lowcode-v1.0.0.tar.gz
+cd lowcode-v1.0.0
 ```
 
 用文本编辑器打开**当前解压目录的 `auth.json`**。里面的 `_comment` 是中文说明，可以保留。JSON 不支持 `//` 注释；请保留双引号、逗号和括号。

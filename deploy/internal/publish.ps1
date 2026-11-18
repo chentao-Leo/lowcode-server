@@ -12,7 +12,10 @@ $ErrorActionPreference = 'Stop'
 $Side = $Side.ToLowerInvariant()
 $Environment = $Environment.ToLowerInvariant()
 $server = 'root@172.30.1.163'
-$workspace = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\..')).Path
+$serverRoot = '/srv/lowcode-csm-internal'
+$backend = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$frontend = (Join-Path (Split-Path $backend) 'lowcode')
+$sshOptions = @('-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes')
 
 function Invoke-Checked {
     param([string]$Program, [string[]]$Arguments)
@@ -20,25 +23,27 @@ function Invoke-Checked {
     if ($LASTEXITCODE -ne 0) { throw "$Program failed with exit code $LASTEXITCODE." }
 }
 
-# 开发更新使用新版本号；发布环境复用开发镜像。
-$version = 'promote'
-if ($Environment -eq 'dev') {
-    $version = 'v' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff')
-    Push-Location -LiteralPath $workspace
-    try {
-        if ($Side -eq 'web') {
-            Push-Location -LiteralPath (Join-Path $workspace 'lowcode')
-            try { Invoke-Checked npm.cmd @('run', 'build') }
-            finally { Pop-Location }
-        }
-        Invoke-Checked wsl.exe @('-d', 'Debian', '--', 'sh', './lowcode-server/deploy/internal/build-image.sh', $Side, $version)
-        Invoke-Checked scp.exe @('-o', 'BatchMode=yes', ".\releases\internal-images\lowcode-$Side-$version.tar", "${server}:/root/")
-    }
-    finally { Pop-Location }
+# 发布环境使用开发已经通过验证的文件，不重新打包或上传。
+if ($Environment -eq 'release') {
+    Invoke-Checked ssh.exe ($sshOptions + @($server, "bash '$serverRoot/publish-files.sh' '$Side' release"))
+    return
 }
 
-# 将固定选项和脚本送给 163 的 Bash，无需安装服务器脚本。
-$remote = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'publish-on-163.sh'))
-"target='$Side' profile='$Environment' version='$version'`n$remote" |
-    & ssh.exe -o BatchMode=yes $server "sed 's/\r$//' | bash -s"
-if ($LASTEXITCODE -ne 0) { throw "163 update failed with exit code $LASTEXITCODE. See the output above." }
+$version = 'v' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+$archive = Join-Path ([IO.Path]::GetTempPath()) "lowcode-$Side-$version.tar.gz"
+try {
+    if ($Side -eq 'web') {
+        Push-Location -LiteralPath $frontend
+        try { Invoke-Checked npm.cmd @('run', 'build') }
+        finally { Pop-Location }
+        Invoke-Checked tar.exe @('-czf', $archive, '-C', (Join-Path $frontend 'dist'), '.')
+    } else {
+        # 只传 API 运行所需的源码、接口定义和依赖清单，不传 .env 或本机数据。
+        Invoke-Checked tar.exe @('-czf', $archive, '-C', $backend, '--exclude=__pycache__', '--exclude=*.pyc', 'lowcode_api', 'docs/openapi.json', 'requirements.lock')
+    }
+    Invoke-Checked scp.exe ($sshOptions + @($archive, "${server}:/root/"))
+    Invoke-Checked ssh.exe ($sshOptions + @($server, "bash '$serverRoot/publish-files.sh' '$Side' dev '$version'"))
+}
+finally {
+    if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive }
+}

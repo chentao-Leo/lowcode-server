@@ -34,13 +34,12 @@ docker image inspect "$api_image" "$web_image" >/dev/null
 api_arch=$(docker image inspect --format '{{.Architecture}}' "$api_image")
 web_arch=$(docker image inspect --format '{{.Architecture}}' "$web_image")
 [ "$api_arch" = "$web_arch" ] || { echo '前后端镜像架构不一致，禁止打包。' >&2; exit 1; }
-mkdir -p -- "$output/presets"
+mkdir -p -- "$output"
 for file in compose.yaml compose.host-network.yaml nginx.conf manage.sh configure.py start.sh backup.sh README.md auth.example.json lowcode-config.example.js; do
   cp "$DIR/$file" "$output/$file"
 done
 # 客户直接编辑这一份；校验清单只收录不可变模板，不校验客户编辑后的配置。
 cp "$DIR/auth.example.json" "$output/auth.json"
-cp "$DIR/presets/"*.json "$output/presets/"
 sed -e "s|^LOWCODE_API_IMAGE=.*|LOWCODE_API_IMAGE=$api_image|" \
     -e "s|^LOWCODE_WEB_IMAGE=.*|LOWCODE_WEB_IMAGE=$web_image|" \
     "$DIR/.env.example" > "$output/.env.example"
@@ -55,7 +54,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
   "$api_image" "$(docker image inspect --format '{{.Id}}' "$api_image")" \
   "$web_image" "$(docker image inspect --format '{{.Id}}' "$web_image")" > "$output/images.lock"
 printf 'version=%s\narchitecture=%s\n' "$version" "$api_arch" > "$output/release.txt"
-(cd "$output" && sha256sum images.tar images.lock release.txt .env.example compose.yaml compose.host-network.yaml nginx.conf manage.sh configure.py start.sh backup.sh README.md auth.example.json lowcode-config.example.js presets/*.json > SHA256SUMS)
+(cd "$output" && sha256sum images.tar images.lock release.txt .env.example compose.yaml compose.host-network.yaml nginx.conf manage.sh configure.py start.sh backup.sh README.md auth.example.json lowcode-config.example.js > SHA256SUMS)
 tar -czf "$output.tar.gz" -C "$(dirname -- "$output")" "$(basename -- "$output")"
 (cd "$(dirname -- "$output")" && sha256sum "$(basename -- "$output").tar.gz" > "$(basename -- "$output").tar.gz.sha256")
 echo "离线包已生成：$output 和 $output.tar.gz（$api_arch）。不包含数据库和实际现有系统配置。"
