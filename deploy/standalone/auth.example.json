@@ -1,13 +1,13 @@
 {
   "_comment": {
     "使用方法": "本文件是合法 JSON。只改下面的实际地址，然后执行 sh start.sh。_comment 里的文字只是说明，可以保留。",
-    "session_url": "现有系统的登录状态查询接口，低代码容器要能访问。默认是下面这个地址；其他项目改成自己的地址，例如 http://192.168.1.10:9000/api/current-user。它负责查询登录状态，不是提交账号密码的登录接口。",
+    "session_url": "现有系统的登录状态查询接口，低代码容器要能访问。请填写实际地址。下方仅为示例，CSM 使用所属环境的 /system/lowcode/auth-check/。",
     "site_origin": "浏览器地址栏中现有系统的协议、IP或域名、端口，不带页面路径。例如 https://192.168.1.10:8443。下面是占位例子，部署前必须修改。",
-    "默认返回格式": "login_status=true 表示已登录，status=true 表示允许访问，data.id 是用户编号，data.username 是用户名，data.role 是低代码角色。",
-    "默认角色": "viewer 只能查看；editor 可以查看和保存；publisher 可以查看、保存和发布。其他角色默认拒绝。",
+    "默认返回格式": "login_status=true 表示已登录，status=true 表示允许访问，data.id 是用户编号，data.username 是用户名，data.role 是当前角色。",
+    "默认角色": "viewer 只能查看；editor 可以查看和保存；publisher 可以查看、保存和发布。角色格式不同的宿主在 role_scopes 配置自己的权限。",
     "字段或角色不同怎么办": "只在本文件增加 mapping 或 role_scopes，照同目录 README.md 的例子填写；相同的字段不用重复写。浏览器 Cookie 自动转发，不用填写 Cookie 名。",
     "特殊部署": "需要改端口、监听地址、数据目录或连接现有 Docker 网络时，在本文件增加 deploy。用法见 README.md；一般部署不用写。"
   },
-  "session_url": "http://csm:9000/system/lowcode/auth-check/",
+  "session_url": "http://project-api:9000/api/current-user",
   "site_origin": "http://project.example:8080"
 }

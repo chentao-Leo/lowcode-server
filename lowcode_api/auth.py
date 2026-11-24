@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
 import time
@@ -24,6 +25,11 @@ READ, WRITE, PUBLISH, ADMIN = "screens:read", "screens:write", "screens:publish"
 SCOPES = (READ, WRITE, PUBLISH, ADMIN)
 SAFE_METHODS = frozenset(("GET", "HEAD", "OPTIONS"))
 MAX_IDENTITY_BYTES = 1048576
+# 身份回查是只读 GET；短暂断连或超时只再尝试一次，不延长部署配置中的单次超时。
+HOST_AUTH_RETRY_SECONDS = 2.0
+HOST_AUTH_TRANSIENT_ERRORS = (httpx.ConnectTimeout, httpx.ReadTimeout, httpx.ConnectError,
+                              httpx.ReadError, httpx.RemoteProtocolError)
+logger = logging.getLogger("lowcode_api")
 _MISSING = object()
 
 
@@ -65,7 +71,7 @@ def matches(payload, condition: Condition) -> bool:
 
 
 def check_origin(request: Request, settings: Settings) -> None:
-    """Cookie API 仅接受现有系统同源调用，信任列表来自服务端固定配置。"""
+    """Cookie API 只接受部署配置指定的同源入口。"""
     source = request.headers.get("origin")
     if not source and request.headers.get("referer"):
         try:
@@ -272,46 +278,38 @@ async def host_identity(request: Request, settings: Settings, cookies: dict[str,
     """每次请求独立 Cookie 容器；不跨请求缓存认证或共享 HTTP Cookie jar。"""
     # transport 只由进程内测试注入，HTTP 请求参数不能改变回源地址或传输对象。
     transport = getattr(request.app.state, "auth_transport", None)
-    # 证明模式不接收远程会话 Cookie，但首次登录仍需给浏览器设置本地 CSRF 绑定值。
+    # 融合引擎式接入：每次请求都把浏览器现有 Cookie 原样交给 CSM 查询。
     request.state.renewal_headers = []
     headers = {"Cookie": cookie_header(cookies), "Accept": "application/json"}
-    proof = request.headers.get("x-lowcode-csm-proof")
-    if proof is not None:
-        # 证明只交给部署指定的 CSM 身份接口验签；客户端不能覆盖回源地址或请求目标。
-        if not proof or len(proof) > 8192 or not re.fullmatch(r"[A-Za-z0-9_.:\-]+", proof):
-            raise ApiError("UNAUTHENTICATED", "现有系统会话证明无效，请重新登录", 401)
-        try:
-            raw_path = request.scope.get("raw_path", request.url.path.encode("utf-8"))
-            target = raw_path.decode("ascii")
-            query = request.scope.get("query_string", b"")
-            if query:
-                target += "?" + query.decode("ascii")
-        except UnicodeError:
-            raise ApiError("UNAUTHENTICATED", "现有系统会话证明的请求目标无效", 401) from None
-        headers.update({"X-Lowcode-CSM-Proof": proof,
-                        "X-Lowcode-Request-Method": request.method,
-                        "X-Lowcode-Request-Path": target})
-    try:
-        async with httpx.AsyncClient(timeout=settings.auth.timeout_seconds, follow_redirects=False,
-                                     trust_env=False, transport=transport) as client:
-            async with client.stream("GET", settings.auth.check_url, headers=headers) as response:
-                if proof is None:
+    timeout = settings.auth.timeout_seconds
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False,
+                                 trust_env=False, transport=transport) as client:
+        for attempt_timeout in (timeout, min(timeout, HOST_AUTH_RETRY_SECONDS)):
+            # 收到会话续期响应时不重发原 Cookie，直接保留当前响应的处理结果。
+            response_started = False
+            try:
+                async with client.stream("GET", settings.auth.check_url, headers=headers,
+                                         timeout=attempt_timeout) as response:
+                    response_started = True
                     keep_renewals(request, response.headers, settings, cookies)
-                # 本机证明使用本机 Redis，服务器对该 Cookie 的删除/续期不能覆盖本机登录。
-                if response.status_code == 401:
-                    raise ApiError("UNAUTHENTICATED", "现有系统登录已失效，请重新登录", 401)
-                if response.status_code == 403:
-                    raise ApiError("FORBIDDEN", "现有系统未允许当前会话访问", 403)
-                if response.status_code != 200:
-                    raise ApiError("HOST_AUTH_UNAVAILABLE", "现有系统身份接口暂不可用", 503)
-                raw = bytearray()
-                async for chunk in response.aiter_bytes():
-                    raw.extend(chunk)
-                    if len(raw) > MAX_IDENTITY_BYTES:
-                        raise ApiError("HOST_AUTH_INVALID", "现有系统身份接口响应超过限制", 503)
-                return strict_identity_json(bytes(raw))
-    except httpx.HTTPError:
-        raise ApiError("HOST_AUTH_UNAVAILABLE", "现有系统身份接口暂不可用，请稍后重试", 503) from None
+                    if response.status_code == 401:
+                        raise ApiError("UNAUTHENTICATED", "现有系统登录已失效，请重新登录", 401)
+                    if response.status_code == 403:
+                        raise ApiError("FORBIDDEN", "现有系统未允许当前会话访问", 403)
+                    if response.status_code != 200:
+                        raise ApiError("HOST_AUTH_UNAVAILABLE", "现有系统身份接口暂不可用", 503)
+                    raw = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        raw.extend(chunk)
+                        if len(raw) > MAX_IDENTITY_BYTES:
+                            raise ApiError("HOST_AUTH_INVALID", "现有系统身份接口响应超过限制", 503)
+                    return strict_identity_json(bytes(raw))
+            except httpx.HTTPError as error:
+                logger.warning("host_auth_transport_error request_id=%s type=%s",
+                               getattr(request.state, "request_id", ""), type(error).__name__)
+                if response_started or not isinstance(error, HOST_AUTH_TRANSIENT_ERRORS):
+                    break
+    raise ApiError("HOST_AUTH_UNAVAILABLE", "现有系统身份接口暂不可用，请稍后重试", 503)
 
 
 def normalized_identity(payload, settings: Settings) -> tuple[str, str, tuple[str, ...], frozenset[str]]:

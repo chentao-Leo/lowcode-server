@@ -26,12 +26,12 @@ cd lowcode-v1.0.0
 
 | 配置项 | 填什么 | 例子说明 |
 | --- | --- | --- |
-| `session_url` | 现有系统的**登录状态查询接口**，低代码容器要能访问；使用 Cookie、GET、JSON | `http://192.168.1.10:9000/system/lowcode/auth-check/` 是例子，改成实际接口。省略时默认 `http://csm:9000/system/lowcode/auth-check/` |
+| `session_url` | 现有系统的**登录状态查询接口**，低代码容器要能访问；使用 Cookie、GET、JSON | `http://192.168.1.10:9000/system/lowcode/auth-check/` 是例子，改成实际接口 |
 | `site_origin` | 浏览器访问现有系统的协议、IP或域名、端口，**不带页面路径** | 地址栏为 `https://app.example.com:8443/#/home` 时，填 `https://app.example.com:8443`；多个正式入口可填字符串数组 |
 
 Cookie 自动携带，不用填写 Cookie 名。`session_url` 查询现有登录状态，和提交账号密码的登录接口用途不同。
 
-`site_origin` 必须改成实际访问地址；`session_url` 的默认地址已经可用时可以保持原值。其余配置都是按需要增加。
+`site_origin` 和 `session_url` 都使用当前部署的实际地址。其余配置按需要增加。
 
 默认识别下面这种返回；字段一致时不用配置映射：
 
@@ -44,6 +44,22 @@ Cookie 自动携带，不用填写 Cookie 名。`session_url` 查询现有登录
 ```
 
 `login_status` 表示已登录，`status` 表示允许进入低代码。两项都为 `true` 才放行。`data.role` 可是一个角色字符串，也可是角色数组。默认权限：`viewer` 只能查看，`editor` 可查看和保存，`publisher` 可查看、保存和发布；其他角色拒绝。
+
+有些宿主接口直接返回角色 ID，例如 `data.role: "1"`、`data.role_name: "管理员"`。这时按角色 ID 配置权限：
+
+```json
+{
+  "session_url": "http://project-api:9000/api/current-user",
+  "site_origin": "http://project.example:8080",
+  "role_scopes": {
+    "1": ["screens:read", "screens:write", "screens:publish"],
+    "4": ["screens:read"]
+  },
+  "readonly_roles": ["4"]
+}
+```
+
+`role_name` 只用于显示，LowCode 实际按 `role` 对照 `role_scopes`，因此宿主无需为了低代码修改自己的角色格式。
 
 ## 2. 在现有系统增加访问入口
 

@@ -81,6 +81,10 @@ https://app.example.com:8443/#/home
 
 默认角色权限：`viewer` 只能查看，`editor` 可以保存，`publisher` 可以发布。
 
+### 如果接入的是 CSM
+
+`session_url` 指向当前环境的 CSM `/system/lowcode/auth-check/`。该接口沿用融合引擎的 Cookie 验证及响应格式，并保留低代码原有的 `publisher` 和 `viewer` 角色。登录与接口回查必须使用同一套 CSM 会话。
+
 如果字段或角色名称不同，请看 `README-advanced.md`。
 
 ## 4. 配置 `/lowcode/` 入口

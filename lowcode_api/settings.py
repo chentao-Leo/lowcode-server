@@ -10,7 +10,6 @@ from urllib.parse import urlsplit
 
 SCOPES = frozenset(("screens:read", "screens:write", "screens:publish", "screens:admin"))
 COOKIE_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
-DEFAULT_SESSION_URL = "http://csm:9000/system/lowcode/auth-check/"
 DEFAULT_ROLE_SCOPES = {
     "viewer": ["screens:read"],
     "editor": ["screens:read", "screens:write"],
@@ -123,7 +122,7 @@ def compact_config(raw: dict) -> dict:
     return {
         "auth": {
             "provider": "http-session", "profile": "generic",
-            "check_url": raw.get("session_url", DEFAULT_SESSION_URL),
+            "check_url": raw.get("session_url", ""),
             "logged_in": mapping.get("logged_in", {"path": "login_status", "equals": True}),
             "success": mapping.get("success", {"path": "status", "equals": True}),
             "fields": {"user_id": mapping.get("user_id", "data.id"),
@@ -182,7 +181,7 @@ def load_settings() -> Settings:
         if re.search(r"[\s\x00-\x1f\x7f]", parsed.netloc):
             raise ValueError
     except (ValueError, TypeError, AttributeError):
-        raise ValueError("auth.check_url 必须是固定的 HTTP(S) 现有系统身份接口") from None
+        raise ValueError("请配置现有系统身份接口的 HTTP(S) 地址（session_url 或 auth.check_url）") from None
     profile = auth.get("profile", "generic")
     if profile not in ("generic", "csm"):
         raise ValueError("auth.profile 仅支持 generic/csm")

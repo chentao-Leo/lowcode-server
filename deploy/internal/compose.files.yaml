@@ -36,13 +36,12 @@ services:
   web:
     image: nginx:1.27-alpine
     pull_policy: never
-    ports:
-      - "${LOWCODE_WEB_BIND:-127.0.0.1}:${LOWCODE_WEB_PORT:?缺少内部入口端口}:80"
     volumes:
       - ./nginx.files.conf:/etc/nginx/conf.d/default.conf:ro
       - ./lowcode-config.js:/etc/nginx/lowcode-config.js:ro
       - ${LOWCODE_FILES_DIR:?缺少内部文件目录}:/run/lowcode-files:ro
-    networks: [lowcode]
+    # CSM 网关经共享网络直连前端，无需发布宿主机端口。
+    networks: [lowcode, csm]
     depends_on:
       lowcode-api:
         condition: service_healthy
@@ -56,7 +55,7 @@ services:
 networks:
   lowcode:
     name: ${LOWCODE_PROJECT_NAME:?缺少 Compose 项目名}-network
-  # 各环境复用 .env 中指定的 CSM 网络，供低代码 API 校验 CSM 登录。
+  # 各环境复用 .env 指定的 CSM 网络，供网关直连前后端，以及 API 校验 CSM 登录。
   csm:
     external: true
     name: ${LOWCODE_HOST_NETWORK:?缺少已有 CSM Docker 网络名}
