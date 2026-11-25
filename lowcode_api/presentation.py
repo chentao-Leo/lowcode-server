@@ -14,6 +14,10 @@ def screen_data(screen, full=False):
     data = {"id": str(screen.id), "name": screen.name, "description": screen.description,
             "ownerId": screen.owner_id, "schemaVersion": screen.schema_version, "revision": screen.revision,
             "createdAt": iso(screen.created_at), "updatedAt": iso(screen.updated_at)}
+    # 封面作为静态数据随列表返回，避免每张卡片启动一次大屏。
+    thumbnail = screen.tree.get("thumbnail") if isinstance(screen.tree, dict) else None
+    if isinstance(thumbnail, str) and thumbnail.startswith(("data:image/jpeg;base64,", "data:image/svg+xml;base64,")) and len(thumbnail) <= 350000:
+        data["thumbnail"] = thumbnail
     if full:
         data["tree"] = screen.tree
     return data
