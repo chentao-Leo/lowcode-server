@@ -15,23 +15,22 @@ cd lowcode-v1.0.0
 
 用文本编辑器打开**当前解压目录的 `auth.json`**。里面的 `_comment` 是中文说明，可以保留。JSON 不支持 `//` 注释；请保留双引号、逗号和括号。
 
-一般只需要核对这两个地址：
+同源网关一般只需要填写会话查询地址：
 
 ```json
 {
-  "session_url": "http://192.168.1.10:9000/system/lowcode/auth-check/",
-  "site_origin": "http://192.168.1.10:8080"
+  "session_url": "http://192.168.1.10:9000/system/lowcode/auth-check/"
 }
 ```
 
 | 配置项 | 填什么 | 例子说明 |
 | --- | --- | --- |
 | `session_url` | 现有系统的**登录状态查询接口**，低代码容器要能访问；使用 Cookie、GET、JSON | `http://192.168.1.10:9000/system/lowcode/auth-check/` 是例子，改成实际接口 |
-| `site_origin` | 浏览器访问现有系统的协议、IP或域名、端口，**不带页面路径** | 地址栏为 `https://app.example.com:8443/#/home` 时，填 `https://app.example.com:8443`；多个正式入口可填字符串数组 |
+| `site_origin` | 可选：额外允许的浏览器来源，**不带页面路径** | 地址栏为 `https://app.example.com:8443/#/home` 时，填 `https://app.example.com:8443`；多个入口可填字符串数组 |
 
 Cookie 自动携带，不用填写 Cookie 名。`session_url` 查询现有登录状态，和提交账号密码的登录接口用途不同。
 
-`site_origin` 和 `session_url` 都使用当前部署的实际地址。其余配置按需要增加。
+`session_url` 使用当前部署的实际地址。网关需原样转发浏览器的 `Host`；需要额外允许来源时，再按实际地址配置 `site_origin`。
 
 默认识别下面这种返回；字段一致时不用配置映射：
 
@@ -112,12 +111,11 @@ sh manage.sh stop       # 停止低代码
 }
 ```
 
-在同一个 `auth.json` 中增加以下内容；原来的 `session_url`、`site_origin` 保留：
+在同一个 `auth.json` 中增加以下内容；保留原来的 `session_url`，若已配置 `site_origin` 也保留：
 
 ```json
 {
   "session_url": "http://192.168.1.10:9000/api/current-user",
-  "site_origin": "http://192.168.1.10:8080",
   "mapping": {
     "logged_in": {"path": "isLogin", "equals": true},
     "success": {"path": "allowed", "equals": true},

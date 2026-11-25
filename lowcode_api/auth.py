@@ -70,8 +70,26 @@ def matches(payload, condition: Condition) -> bool:
     return type(value) is type(condition.equals) and value == condition.equals
 
 
+def has_csm_session_proof(request: Request) -> bool:
+    """仅判断是否提供证明；可信性必须由宿主身份接口确认。"""
+    return bool(request.headers.get("x-lowcode-csm-proof")
+                and request.headers.get("x-lowcode-request-method")
+                and request.headers.get("x-lowcode-request-path"))
+
+
+def same_request_host(request: Request, source: str) -> bool:
+    """同源网关不把端口、协议写进低代码配置，直接跟随当前 Host。"""
+    try:
+        checked = urlsplit(origin(source))
+        request_host = (request.headers.get("host") or request.url.netloc).lower().rstrip(".")
+        return checked.netloc.lower().rstrip(".") == request_host
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 def check_origin(request: Request, settings: Settings) -> None:
-    """Cookie API 只接受部署配置指定的同源入口。"""
+    """直连入口校验配置来源；本机 CSM 入口校验逐请求签名证明。"""
+    proof = has_csm_session_proof(request)
     source = request.headers.get("origin")
     if not source and request.headers.get("referer"):
         try:
@@ -80,9 +98,10 @@ def check_origin(request: Request, settings: Settings) -> None:
         except ValueError:
             source = "null"
     try:
-        if source and origin(source) not in settings.trusted_origins:
+        if (not proof and source and origin(source) not in settings.trusted_origins
+                and not same_request_host(request, source)):
             raise ValueError
-        if settings.auth.forward_all_cookies and request.method not in SAFE_METHODS and not source:
+        if not proof and settings.auth.forward_all_cookies and request.method not in SAFE_METHODS and not source:
             raise ValueError
     except ValueError:
         raise ApiError("CSRF_ORIGIN", "请求来源不允许，请从现有系统项目进入低代码", 403) from None
@@ -163,12 +182,15 @@ def browser_hostname(request: Request, settings: Settings) -> str:
     try:
         if source:
             checked = origin(source)
-            if checked not in settings.trusted_origins:
+            if (checked not in settings.trusted_origins and not has_csm_session_proof(request)
+                    and not same_request_host(request, source)):
                 return ""
             return urlsplit(checked).hostname.encode("idna").decode("ascii").lower()
         # 少数同源 GET 不带 Origin/Referer；Host 也必须属于配置中的实际入口。
         hostname = request.url.hostname or ""
         known = {urlsplit(value).hostname for value in settings.trusted_origins}
+        if not known:
+            return hostname.encode("idna").decode("ascii").lower()
         return hostname.encode("idna").decode("ascii").lower() if hostname in known else ""
     except (ValueError, UnicodeError, AttributeError):
         return ""
@@ -281,6 +303,24 @@ async def host_identity(request: Request, settings: Settings, cookies: dict[str,
     # 融合引擎式接入：每次请求都把浏览器现有 Cookie 原样交给 CSM 查询。
     request.state.renewal_headers = []
     headers = {"Cookie": cookie_header(cookies), "Accept": "application/json"}
+    # 本机 CSM 代理把签名证明和本次目标一起转给宿主会话接口；
+    # 证明通过后，宿主返回的身份仍按原有 Cookie/权限逻辑校验。
+    for name in ("x-lowcode-csm-proof", "x-lowcode-request-method", "x-lowcode-request-path"):
+        value = request.headers.get(name)
+        if value:
+            headers[name] = value
+    if any(name in headers for name in ("x-lowcode-csm-proof", "x-lowcode-request-method", "x-lowcode-request-path")):
+        # 不能只相信客户端声明的目标；证明必须绑定实际到达 API 的方法和路径。
+        raw_path = request.scope.get("raw_path", request.url.path.encode("utf-8"))
+        query = request.scope.get("query_string", b"")
+        try:
+            target = raw_path.decode("ascii") + (("?" + query.decode("ascii")) if query else "")
+        except UnicodeDecodeError:
+            raise ApiError("UNAUTHENTICATED", "低代码请求目标无效", 401) from None
+        if (not has_csm_session_proof(request)
+                or headers["x-lowcode-request-method"] != request.method
+                or headers["x-lowcode-request-path"] != target):
+            raise ApiError("UNAUTHENTICATED", "低代码会话证明与请求不匹配", 401)
     timeout = settings.auth.timeout_seconds
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False,
                                  trust_env=False, transport=transport) as client:
@@ -291,7 +331,9 @@ async def host_identity(request: Request, settings: Settings, cookies: dict[str,
                 async with client.stream("GET", settings.auth.check_url, headers=headers,
                                          timeout=attempt_timeout) as response:
                     response_started = True
-                    keep_renewals(request, response.headers, settings, cookies)
+                    # 常规会话仍保留宿主错误响应中的注销 Cookie；未验签证明不能写回 Cookie。
+                    if response.status_code != 200 and not has_csm_session_proof(request):
+                        keep_renewals(request, response.headers, settings, cookies)
                     if response.status_code == 401:
                         raise ApiError("UNAUTHENTICATED", "现有系统登录已失效，请重新登录", 401)
                     if response.status_code == 403:
@@ -303,7 +345,14 @@ async def host_identity(request: Request, settings: Settings, cookies: dict[str,
                         raw.extend(chunk)
                         if len(raw) > MAX_IDENTITY_BYTES:
                             raise ApiError("HOST_AUTH_INVALID", "现有系统身份接口响应超过限制", 503)
-                    return strict_identity_json(bytes(raw))
+                    payload = strict_identity_json(bytes(raw))
+                    # 只有宿主明确确认签名已通过，才允许证明放宽来源检查。
+                    # 其他接入项目即使忽略未知请求头，也不能让伪造证明生效。
+                    if has_csm_session_proof(request) and (
+                            not isinstance(payload, dict) or payload.get("lowcode_proof_verified") is not True):
+                        raise ApiError("UNAUTHENTICATED", "宿主未验证低代码会话证明", 401)
+                    keep_renewals(request, response.headers, settings, cookies)
+                    return payload
             except httpx.HTTPError as error:
                 logger.warning("host_auth_transport_error request_id=%s type=%s",
                                getattr(request.state, "request_id", ""), type(error).__name__)

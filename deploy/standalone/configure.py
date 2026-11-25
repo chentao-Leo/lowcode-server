@@ -144,7 +144,9 @@ def configure(directory: Path, prepare_only: bool = False):
         os.environ.update(values)
         os.environ["LOWCODE_CONFIG_FILE"] = str(auth_file)
         from lowcode_api.settings import load_settings
-        load_settings()
+        settings = load_settings()
+        if settings.auth.check_url == "http://project-api:9000/api/current-user":
+            fail("请先编辑 " + auth_file.name + " 的 session_url，改成实际的会话查询接口")
         origins = raw.get("site_origin", raw.get("trusted_origins", []))
         origins = [origins] if isinstance(origins, str) else origins
         if any("project.example" in item or "192.0.2." in item for item in origins):

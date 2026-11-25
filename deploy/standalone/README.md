@@ -33,12 +33,11 @@ cd lowcode-v1.0.0
 
 ## 3. 修改 `auth.json`
 
-打开部署包目录下的 `auth.json`。正常情况下只需要填写两个地址：
+打开部署包目录下的 `auth.json`。同源网关正常情况下只需要填写会话查询地址：
 
 ```json
 {
-  "session_url": "https://example.com/api/current-user",
-  "site_origin": "https://example.com"
+  "session_url": "http://project-api:9000/api/current-user"
 }
 ```
 
@@ -47,11 +46,11 @@ cd lowcode-v1.0.0
 | 配置项 | 填写内容 |
 | --- | --- |
 | `session_url` | 现有业务系统查询登录状态的接口，不是账号密码登录接口 |
-| `site_origin` | 浏览器访问现有业务系统的地址 |
+| `site_origin` | 可选：额外指定允许的浏览器来源；同源网关可不填 |
 
 `session_url` 需要使用 GET、接收现有登录 Cookie、返回 JSON，并且能被 LowCode 容器访问。
 
-例如浏览器地址是：
+网关应将浏览器访问时的 `Host` 原样转发给低代码。需要显式指定允许的来源时，例如浏览器地址是：
 
 ```text
 https://app.example.com:8443/#/home
@@ -173,7 +172,7 @@ sh manage.sh logs
 
 ```text
 1. 解压部署包。
-2. 修改 auth.json 中的 session_url 和 site_origin。
+2. 修改 auth.json 中的 session_url；需要额外指定允许来源时再配置 site_origin。
 3. 在现有系统 Nginx 中增加 /lowcode/ 代理。
 4. 执行 sh start.sh。
 5. 登录现有系统，访问 /lowcode/ 验证。

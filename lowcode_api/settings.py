@@ -253,8 +253,10 @@ def load_settings() -> Settings:
     origins = raw.get("trusted_origins", [])
     if "LOWCODE_TRUSTED_ORIGINS" in os.environ:
         origins = [o.strip() for o in os.environ["LOWCODE_TRUSTED_ORIGINS"].split(",") if o.strip()]
-    if not isinstance(origins, list) or not origins or any(not isinstance(o, str) for o in origins):
-        raise ValueError("请在 auth.json 的 site_origin 填写浏览器访问现有系统的地址（旧配置使用 trusted_origins）")
+    if not isinstance(origins, list) or any(not isinstance(o, str) for o in origins):
+        raise ValueError("auth.json 的 site_origin/trusted_origins 必须是字符串数组")
+    # 未配置固定来源时，API 只接受与当前网关 Host 同源的浏览器请求，
+    # 或由 CSM 逐请求签发证明的本地联调请求；因此不再绑定某个开发端口。
     secret = os.environ.get("LOWCODE_SECRET_KEY", "")
     if len(secret) < 32:
         raise ValueError("LOWCODE_SECRET_KEY 至少需要 32 个字符；启动脚本可自动生成并持久保存")

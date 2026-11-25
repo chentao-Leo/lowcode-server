@@ -84,4 +84,4 @@ if ! refresh; then
   exit 1
 fi
 if [ -n "$archive" ]; then rm -f -- "$archive"; fi
-printf 'Published %s to %s: https://172.30.1.163:%s/lowcode/designer/\n' "$version" "$profile" "$port"
+printf 'Published %s to %s; verify through the active CSM gateway.\n' "$version" "$profile"

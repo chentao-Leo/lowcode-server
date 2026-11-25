@@ -3,8 +3,7 @@
 load_profile() {
   profile=$1
   case "$profile" in
-    dev) port=38201 ;;
-    release) port=38202 ;;
+    dev|release) ;;
     *) fail 'Environment must be dev or release.' ;;
   esac
   project="lowcode-$profile"
@@ -34,11 +33,9 @@ set_current() {
   ln -s -- "$version" "$next" && mv -Tf -- "$next" "$LOWCODE_FILES_DIR/$side-current"
 }
 health() {
-  local path status
-  for path in /lowcode/designer/ /lowcode-api/health; do
-    status=$(curl -ksS --max-time 5 -o /dev/null -w '%{http_code}' "https://172.30.1.163:$port$path") || return 1
-    [ "$status" = 200 ] || return 1
-  done
+  # 文件模式没有宿主机低代码端口；通过容器内部健康接口确认服务，入口由 CSM 网关负责。
+  docker exec "$project-web-1" wget -q -O /dev/null http://127.0.0.1/health || return 1
+  docker exec "$project-lowcode-api-1" python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=3)' || return 1
 }
 wait_health() {
   local n

@@ -5,13 +5,18 @@ param(
     [string]$Side,
 
     [ValidateSet('dev', 'release')]
-    [string]$Environment = 'dev'
+    [string]$Environment = 'dev',
+
+    [string]$Server = $env:LOWCODE_DEPLOY_SERVER
 )
 
 $ErrorActionPreference = 'Stop'
 $Side = $Side.ToLowerInvariant()
 $Environment = $Environment.ToLowerInvariant()
-$server = 'root@172.30.1.163'
+if ([string]::IsNullOrWhiteSpace($Server)) {
+    throw '请通过 -Server 或 LOWCODE_DEPLOY_SERVER 指定低代码服务器 SSH 地址。'
+}
+$server = $Server.Trim()
 $serverRoot = '/srv/lowcode-csm-internal'
 $backend = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $frontend = (Join-Path (Split-Path $backend) 'lowcode')
