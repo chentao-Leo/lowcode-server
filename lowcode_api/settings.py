@@ -1,20 +1,13 @@
-"""只读取低代码自己的配置；现有系统会话差异由部署配置描述。"""
+"""留空独立运行；填写对接方基地址时使用固定的会话协议。"""
 from __future__ import annotations
 
-import json
 import os
 import re
 from dataclasses import dataclass
-from pathlib import Path
 from urllib.parse import urlsplit
 
-SCOPES = frozenset(("screens:read", "screens:write", "screens:publish", "screens:admin"))
 COOKIE_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
-DEFAULT_ROLE_SCOPES = {
-    "viewer": ["screens:read"],
-    "editor": ["screens:read", "screens:write"],
-    "publisher": ["screens:read", "screens:write", "screens:publish"],
-}
+PROJECT_AUTH_PATH = "/system/lowcode/auth-check/"
 
 
 def origin(value: str) -> str:
@@ -49,31 +42,8 @@ def env_bool(name: str, default: bool = False) -> bool:
 
 
 @dataclass(frozen=True)
-class Condition:
-    path: str
-    equals: bool | int | str
-
-
-@dataclass(frozen=True)
 class SessionAuth:
     check_url: str
-    profile: str
-    cookie_names: tuple[str, ...]
-    session_cookie: str
-    logged_in: Condition
-    success: Condition
-    user_id_field: str
-    username_field: str
-    roles_field: str
-    role_scopes: dict[str, frozenset[str]]
-    readonly_roles: frozenset[str]
-    timeout_seconds: float
-    set_cookie_allowlist: frozenset[str]
-    set_cookie_path: str
-    # 简写配置自动转发 Cookie；旧完整配置继续使用原来的名称白名单和绑定方式。
-    forward_all_cookies: bool = False
-    # 自动模式默认保留原系统显式 Cookie Path，避免根路径副本覆盖原来的登录 Cookie。
-    preserve_cookie_path: bool = False
 
 
 @dataclass(frozen=True)
@@ -86,7 +56,8 @@ class Settings:
     allow_public: bool
     allow_public_releases: bool
     trusted_origins: tuple[str, ...]
-    auth: SessionAuth
+    # None 只表示未配置对接地址，不作为对接失败的降级路径。
+    auth: SessionAuth | None
     max_schema_bytes: int = 2097152
     max_nodes: int = 20000
     max_json_depth: int = 128
@@ -94,167 +65,40 @@ class Settings:
     csrf_ttl_seconds: int = 3600
 
 
-def compact_config(raw: dict) -> dict:
-    """把一份差异配置展开为统一内部格式；未填写的字段使用融合式默认约定。"""
-    allowed = {"session_url", "site_origin", "mapping", "role_scopes", "readonly_roles",
-               "timeout_seconds", "set_cookie_path", "integration", "deploy", "_comment"}
-    unknown = set(raw) - allowed
-    if unknown:
-        raise ValueError("auth.json 中存在未知配置项：" + ", ".join(sorted(unknown)))
-    mapping = raw.get("mapping", {})
-    if not isinstance(mapping, dict):
-        raise ValueError("mapping 必须为对象；只有接口字段不同才需要填写")
-    unknown = set(mapping) - {"logged_in", "success", "user_id", "username", "roles", "_comment"}
-    if unknown:
-        raise ValueError("mapping 中存在未知配置项：" + ", ".join(sorted(unknown)))
-    deploy = raw.get("deploy", {})
-    if not isinstance(deploy, dict) or set(deploy) - {
-            "network", "bind", "port", "data_dir", "project_name", "_comment"}:
-        raise ValueError("deploy 只支持 network、bind、port、data_dir、project_name")
-    integration = raw.get("integration", {"slug": "project", "name": "低代码接入项目"})
-    if not isinstance(integration, dict) or set(integration) - {
-            "slug", "name", "allow_admin", "allow_public", "_comment"}:
-        raise ValueError("integration 只支持 slug、name、allow_admin、allow_public")
-    integration = {"slug": "project", "name": "低代码接入项目", **integration}
-    origins = raw.get("site_origin", [])
-    if isinstance(origins, str):
-        origins = [origins]
-    return {
-        "auth": {
-            "provider": "http-session", "profile": "generic",
-            "check_url": raw.get("session_url", ""),
-            "logged_in": mapping.get("logged_in", {"path": "login_status", "equals": True}),
-            "success": mapping.get("success", {"path": "status", "equals": True}),
-            "fields": {"user_id": mapping.get("user_id", "data.id"),
-                       "username": mapping.get("username", "data.username"),
-                       "roles": mapping.get("roles", "data.role")},
-            "role_scopes": raw.get("role_scopes", DEFAULT_ROLE_SCOPES),
-            "readonly_roles": raw.get("readonly_roles", []),
-            "timeout_seconds": raw.get("timeout_seconds", 5),
-            "set_cookie_path": raw.get("set_cookie_path", "/"),
-        },
-        "integration": integration, "trusted_origins": origins,
-    }
+def project_session(base: str) -> SessionAuth:
+    """只接受对接方的后端基地址，校验路径由 LowCode 统一约定。"""
+    try:
+        parsed = urlsplit(base)
+        if (parsed.path not in ("", "/") or "?" in base or "#" in base
+                or parsed.username is not None or parsed.netloc.endswith(":") or re.search(r"[\s\x00-\x1f\x7f]", base)):
+            raise ValueError
+        return SessionAuth(origin(base) + PROJECT_AUTH_PATH)
+    except ValueError:
+        raise ValueError("LOWCODE_PROJECT_BASE_URL 仅填写对接方 HTTP(S) 后端基地址，不含接口路径") from None
 
 
 def load_settings() -> Settings:
-    """启动时校验配置，失败时不回退到其他项目或开发身份。"""
-    config_file = Path(os.environ.get("LOWCODE_CONFIG_FILE", "config/auth.json"))
+    """只按对接方基地址选择模式；配置错误必须停止启动。"""
+    # 旧键只用于阻止误部署，不再读取旧地址或配置文件，避免误当作单机启动。
+    obsolete = ("CSM_BACKEND_BASE_URL", "LOWCODE_AUTH_CHECK_URL", "LOWCODE_CONFIG_FILE")
+    # 163 当前 Compose 仍可传 auto；它只是已有标记，不再参与模式选择。
+    if any(key in os.environ for key in obsolete) or os.environ.get("LOWCODE_AUTH_MODE", "auto") != "auto":
+        raise ValueError("不再支持旧鉴权配置；移除旧配置项，只使用 LOWCODE_PROJECT_BASE_URL")
 
-    def unique_keys(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError("auth.json 不能包含重复字段")
-            result[key] = value
-        return result
+    project_base = os.environ.get("LOWCODE_PROJECT_BASE_URL", "")
+    auth = project_session(project_base) if project_base else None
+    gateway = os.environ.get("LOWCODE_NGINX_CONF")
+    if gateway is not None and gateway != ("lowcode.conf" if auth is None else "lowcode.noauth.conf"):
+        raise ValueError("Nginx 配置与鉴权模式不匹配：单机用 lowcode.conf，对接用 lowcode.noauth.conf")
 
-    def finite_value(unused):
-        raise ValueError("auth.json 不能包含非有限数")
-
-    try:
-        raw = json.loads(config_file.read_text(encoding="utf-8-sig"),
-                         object_pairs_hook=unique_keys, parse_constant=finite_value)
-    except (OSError, ValueError, RecursionError):
-        raise ValueError("请通过 LOWCODE_CONFIG_FILE 指定有效的低代码 auth.json") from None
-    if not isinstance(raw, dict):
-        raise ValueError("auth.json 必须为 JSON 对象")
-    forward_all_cookies = "auth" not in raw
-    preserve_cookie_path = forward_all_cookies and "set_cookie_path" not in raw
-    if forward_all_cookies:
-        raw = compact_config(raw)
-    elif (not isinstance(raw["auth"], dict) or set(raw) & {
-            "session_url", "site_origin", "mapping", "role_scopes", "readonly_roles",
-            "timeout_seconds", "set_cookie_path", "deploy"}):
-        raise ValueError("旧 auth 完整配置不能与新简写配置混用")
-    auth = raw["auth"]
-    if auth.get("provider") != "http-session":
-        raise ValueError("auth.provider 必须为 http-session")
-    check_url = os.environ.get("LOWCODE_AUTH_CHECK_URL", auth.get("check_url", ""))
-    try:
-        parsed = urlsplit(check_url)
-        if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username
-                or parsed.password or parsed.fragment or not parsed.path or not parsed.port and parsed.netloc.endswith(":")):
-            raise ValueError
-        if parsed.port is not None and not 1 <= parsed.port <= 65535:
-            raise ValueError
-        if re.search(r"[\s\x00-\x1f\x7f]", parsed.netloc):
-            raise ValueError
-    except (ValueError, TypeError, AttributeError):
-        raise ValueError("请配置现有系统身份接口的 HTTP(S) 地址（session_url 或 auth.check_url）") from None
-    profile = auth.get("profile", "generic")
-    if profile not in ("generic", "csm"):
-        raise ValueError("auth.profile 仅支持 generic/csm")
-    if profile == "csm" and parsed.path.rstrip("/") != "/userinfo":
-        raise ValueError("CSM 预设只使用已有 GET /userinfo 接口")
-
-    def names(key: str, default: list[str]) -> tuple[str, ...]:
-        values = auth.get(key, default)
-        if not isinstance(values, list) or not values or any(
-                not isinstance(v, str) or not COOKIE_NAME.fullmatch(v) for v in values):
-            raise ValueError("auth." + key + " 必须为非空 Cookie 名称数组")
-        return tuple(dict.fromkeys(values))
-
-    if forward_all_cookies:
-        cookie_names, session_cookie, set_cookies = (), "", ()
-    else:
-        cookie_names = names("cookie_names", ["sessionid"])
-        session_cookie = auth.get("session_cookie", cookie_names[0])
-        if session_cookie not in cookie_names:
-            raise ValueError("auth.session_cookie 必须在 cookie_names 中")
-        set_cookies = names("set_cookie_allowlist", [session_cookie])
-    cookie_path = auth.get("set_cookie_path", "/")
-    if not isinstance(cookie_path, str) or not re.fullmatch(r"/[A-Za-z0-9_./~-]*", cookie_path):
-        raise ValueError("auth.set_cookie_path 必须为同源绝对路径")
-
-    def condition(key: str) -> Condition:
-        value = auth.get(key)
-        if (not isinstance(value, dict) or not isinstance(value.get("path"), str) or not value["path"]
-                or type(value.get("equals")) not in (bool, int, str)):
-            raise ValueError("auth." + key + " 必须包含 path 和明确的 equals 值")
-        return Condition(value["path"], value["equals"])
-
-    fields = auth.get("fields", {})
-    if not isinstance(fields, dict) or any(not isinstance(fields.get(k), str) or not fields[k]
-                                          for k in ("user_id", "username", "roles")):
-        raise ValueError("auth.fields 必须配置 user_id/username/roles 字段路径")
-    mapping = auth.get("role_scopes", {})
-    if not isinstance(mapping, dict) or not mapping:
-        raise ValueError("auth.role_scopes 必须明确配置角色权限")
-    role_scopes = {}
-    for role, scopes in mapping.items():
-        if (not isinstance(role, str) or not role or role != role.strip() or len(role) > 128
-                or re.search(r"[\x00-\x1f\x7f]", role) or not isinstance(scopes, list) or not scopes
-                or any(not isinstance(s, str) or s not in SCOPES for s in scopes)
-                or "screens:read" not in scopes):
-            raise ValueError("auth.role_scopes 中的每个角色必须包含合法权限和 screens:read")
-        role_scopes[role] = frozenset(scopes)
-    readonly = auth.get("readonly_roles", [])
-    if not isinstance(readonly, list) or any(not isinstance(r, str) or not r or r != r.strip()
-            or len(r) > 128 or re.search(r"[\x00-\x1f\x7f]", r) for r in readonly):
-        raise ValueError("auth.readonly_roles 必须为字符串数组")
-    # CSM 审计员始终只读，部署配置不能将其升级成写入或管理员。
-    readonly = frozenset(readonly) | ({"4"} if profile == "csm" else set())
-    timeout = auth.get("timeout_seconds", 5)
-    if type(timeout) not in (int, float) or not 0.1 <= timeout <= 15:
-        raise ValueError("auth.timeout_seconds 必须在 0.1 到 15 秒之间")
-    integration = raw.get("integration", {})
-    if not isinstance(integration, dict):
-        raise ValueError("integration 必须为对象")
-    slug = os.environ.get("LOWCODE_INTEGRATION_SLUG", integration.get("slug", ""))
-    name = os.environ.get("LOWCODE_INTEGRATION_NAME", integration.get("name", slug))
-    if not isinstance(slug, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", slug):
-        raise ValueError("integration.slug 必须为 1 到 64 位字母、数字、下划线或连字符")
-    if not isinstance(name, str) or not name.strip() or len(name) > 120:
-        raise ValueError("integration.name 必须为 1 到 120 个字符")
-    for flag in ("allow_admin", "allow_public"):
-        if type(integration.get(flag, False)) is not bool:
-            raise ValueError("integration." + flag + " 必须为布尔值")
-    origins = raw.get("trusted_origins", [])
-    if "LOWCODE_TRUSTED_ORIGINS" in os.environ:
-        origins = [o.strip() for o in os.environ["LOWCODE_TRUSTED_ORIGINS"].split(",") if o.strip()]
-    if not isinstance(origins, list) or any(not isinstance(o, str) for o in origins):
-        raise ValueError("auth.json 的 site_origin/trusted_origins 必须是字符串数组")
+    slug = os.environ.get("LOWCODE_INTEGRATION_SLUG", "project")
+    name = os.environ.get("LOWCODE_INTEGRATION_NAME", "低代码接入项目" if auth else "LowCode")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", slug):
+        raise ValueError("LOWCODE_INTEGRATION_SLUG 必须为 1 到 64 位字母、数字、下划线或连字符")
+    if not name.strip() or len(name) > 120:
+        raise ValueError("LOWCODE_INTEGRATION_NAME 必须为 1 到 120 个字符")
+    origins = [value.strip() for value in os.environ.get("LOWCODE_TRUSTED_ORIGINS", "").split(",")
+               if value.strip()]
     # 未配置固定来源时，API 只接受与当前网关 Host 同源的浏览器请求，
     # 或由 CSM 逐请求签发证明的本地联调请求；因此不再绑定某个开发端口。
     secret = os.environ.get("LOWCODE_SECRET_KEY", "")
@@ -275,14 +119,10 @@ def load_settings() -> Settings:
 
     return Settings(
         db_path=os.environ.get("LOWCODE_DB_NAME", ".data/lowcode.sqlite3"), secret_key=secret,
-        integration_slug=slug, integration_name=name, allow_admin=integration.get("allow_admin", False),
-        allow_public=integration.get("allow_public", False),
-        allow_public_releases=env_bool("LOWCODE_ALLOW_PUBLIC_RELEASES"),
+        integration_slug=slug, integration_name=name, allow_admin=False, allow_public=False,
+        allow_public_releases=auth is not None and env_bool("LOWCODE_ALLOW_PUBLIC_RELEASES"),
         trusted_origins=tuple(dict.fromkeys(origin(o) for o in origins)),
-        auth=SessionAuth(check_url, profile, cookie_names, session_cookie, condition("logged_in"), condition("success"),
-                         fields["user_id"], fields["username"], fields["roles"], role_scopes,
-                         frozenset(readonly), float(timeout), frozenset(set_cookies), cookie_path,
-                         forward_all_cookies, preserve_cookie_path),
+        auth=auth,
         max_schema_bytes=limit("LOWCODE_MAX_SCHEMA_BYTES", 2097152, 16777216),
         max_nodes=limit("LOWCODE_MAX_NODES", 20000, 100000),
         max_json_depth=limit("LOWCODE_MAX_JSON_DEPTH", 128, 256),

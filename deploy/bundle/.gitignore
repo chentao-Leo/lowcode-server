@@ -1,0 +1,8 @@
+.env
+env/.htpasswd
+env/.runtime.env
+env/.setup-lock/
+data/
+iso/
+frontend/dist/
+web_backend/

@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LowCode - 服务不可用</title>
+  <!-- 与融合引擎采用同款错误页；内联样式让页面在业务服务不可用时也能正常显示。 -->
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: "Microsoft YaHei", "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+      background: #f0f2f5;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      color: #333;
+    }
+    .lowcode-error {
+      background: #fff;
+      border-radius: 8px;
+      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+      padding: 48px 56px;
+      text-align: center;
+      max-width: 520px;
+    }
+    .lowcode-error__icon {
+      font-size: 56px;
+      line-height: 1;
+      margin-bottom: 20px;
+    }
+    .lowcode-error__title {
+      font-size: 20px;
+      font-weight: 600;
+      color: #1f2329;
+      margin-bottom: 12px;
+    }
+    .lowcode-error__desc {
+      font-size: 14px;
+      color: #86909c;
+      line-height: 1.8;
+    }
+  </style>
+</head>
+<body>
+  <main class="lowcode-error">
+    <div class="lowcode-error__icon" aria-hidden="true">&#9888;&#65039;</div>
+    <h1 class="lowcode-error__title">LowCode 服务不可用</h1>
+    <p class="lowcode-error__desc">请稍后重试或检查后台服务状态</p>
+  </main>
+</body>
+</html>

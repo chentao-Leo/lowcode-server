@@ -1,4 +1,4 @@
-"""沿用业务 API 文档，认证方案统一替换为现有系统 Cookie 与写入 CSRF。"""
+"""根据部署模式描述 Basic Auth 或外部会话，写入均需 CSRF。"""
 import copy
 import json
 from pathlib import Path
@@ -9,36 +9,36 @@ def build_openapi(app):
     document = copy.deepcopy(document)
     document["info"]["version"] = "0.2.0"
     document["info"]["description"] = "现有系统同源 Cookie 会话认证；GET /api/v1/auth/me 初始化用户与 CSRF。写请求携带 X-Lowcode-CSRF，无登录页和访问令牌交换。"
-    document["paths"].pop("/api/v1/auth/token", None)
     components = document.setdefault("components", {})
     # 自动接入不要求预先指定 Cookie 名，文档展示整个请求头，避免生成空名称的方案。
-    automatic = app.state.settings.auth.forward_all_cookies
+    auth = app.state.settings.auth
+    identity_scheme = "localBasic" if auth is None else "hostCookie"
+    identity = {"type": "http", "scheme": "basic"} if auth is None else {
+        "type": "apiKey", "in": "header", "name": "Cookie",
+        "description": "现有系统的会话 Cookie，由服务端通过配置的查询接口验证。"}
+    if auth is None:
+        document["info"]["description"] = "单机入口使用 Nginx Basic Auth；GET /api/v1/auth/me 返回当前身份和写入 CSRF。"
     components["securitySchemes"] = {
-        "hostCookie": {"type": "apiKey", "in": "header" if automatic else "cookie",
-                       "name": "Cookie" if automatic else app.state.settings.auth.session_cookie,
-                       "description": "现有系统的会话 Cookie，由浏览器自动携带；服务端通过配置的查询接口验证。"},
+        identity_scheme: identity,
         "csrfHeader": {"type": "apiKey", "in": "header", "name": "X-Lowcode-CSRF",
                        "description": "GET /api/v1/auth/me 返回的 csrfToken，写请求必须携带。"}}
-    for name in list(components.get("schemas", {})):
-        if "Token" in name:
-            components["schemas"].pop(name)
-    document["security"] = [{"hostCookie": []}]
+    document["security"] = [{identity_scheme: []}]
     for path, operations in document["paths"].items():
         for method, operation in operations.items():
             if method not in ("get", "post", "put", "patch", "delete", "head", "options"):
                 continue
-            if path == "/health" or path == "/api/v1/openapi.json":
+            if path == "/health" or (path == "/api/v1/openapi.json" and auth is not None):
                 operation["security"] = []
-            elif "/runtime/releases/" in path:
-                operation["security"] = [{"hostCookie": []}, {}]
+            elif "/runtime/releases/" in path and app.state.settings.allow_public_releases:
+                operation["security"] = [{identity_scheme: []}, {}]
             elif method in ("post", "put", "patch", "delete"):
-                operation["security"] = [{"hostCookie": [], "csrfHeader": []}]
+                operation["security"] = [{identity_scheme: [], "csrfHeader": []}]
             else:
-                operation["security"] = [{"hostCookie": []}]
+                operation["security"] = [{identity_scheme: []}]
     document["paths"]["/api/v1/auth/me"] = {"get": {
-        "summary": "读取现有系统当前身份与低代码权限",
+        "summary": "读取当前身份与低代码权限",
         "description": "同时返回 csrfToken；不创建独立登录态，不接受客户端提交用户或角色。",
-        "security": [{"hostCookie": []}],
+        "security": [{identity_scheme: []}],
         "responses": {"200": {"description": "当前会话",
             "content": {"application/json": {"schema": {"type": "object", "required": ["status", "data", "requestId"],
                 "properties": {"status": {"type": "boolean", "enum": [True]}, "requestId": {"type": "string"},

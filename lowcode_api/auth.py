@@ -1,4 +1,4 @@
-"""复用现有系统已有会话，不换取访问令牌，也不读取现有系统数据库。"""
+"""只接受可信 Nginx 单机身份或由现有系统确认的会话。"""
 from __future__ import annotations
 
 import hashlib
@@ -19,18 +19,22 @@ from sqlalchemy.orm import Session
 
 from .errors import ApiError
 from .models import Integration
-from .settings import COOKIE_NAME, Condition, Settings, origin
+from .settings import COOKIE_NAME, Settings, origin
 
 READ, WRITE, PUBLISH, ADMIN = "screens:read", "screens:write", "screens:publish", "screens:admin"
-SCOPES = (READ, WRITE, PUBLISH, ADMIN)
+ROLE_SCOPES = {
+    "viewer": frozenset((READ,)),
+    "editor": frozenset((READ, WRITE)),
+    "publisher": frozenset((READ, WRITE, PUBLISH)),
+}
 SAFE_METHODS = frozenset(("GET", "HEAD", "OPTIONS"))
 MAX_IDENTITY_BYTES = 1048576
-# 身份回查是只读 GET；短暂断连或超时只再尝试一次，不延长部署配置中的单次超时。
+# 身份回查是只读 GET；短暂断连或超时只再尝试一次。
+HOST_AUTH_TIMEOUT_SECONDS = 5.0
 HOST_AUTH_RETRY_SECONDS = 2.0
 HOST_AUTH_TRANSIENT_ERRORS = (httpx.ConnectTimeout, httpx.ReadTimeout, httpx.ConnectError,
                               httpx.ReadError, httpx.RemoteProtocolError)
 logger = logging.getLogger("lowcode_api")
-_MISSING = object()
 
 
 @dataclass(frozen=True)
@@ -54,22 +58,6 @@ class Principal:
         return ADMIN in self.scopes and self.integration.allow_admin
 
 
-def field(payload, path: str):
-    """按点分隔的对象路径读取字段，不执行表达式或客户端提供的路径。"""
-    value = payload
-    for key in path.split("."):
-        if not isinstance(value, dict) or key not in value:
-            return _MISSING
-        value = value[key]
-    return value
-
-
-def matches(payload, condition: Condition) -> bool:
-    value = field(payload, condition.path)
-    # Python 中 True == 1；身份协议必须同时验证类型，避免字符串/数值误判登录。
-    return type(value) is type(condition.equals) and value == condition.equals
-
-
 def has_csm_session_proof(request: Request) -> bool:
     """仅判断是否提供证明；可信性必须由宿主身份接口确认。"""
     return bool(request.headers.get("x-lowcode-csm-proof")
@@ -89,7 +77,8 @@ def same_request_host(request: Request, source: str) -> bool:
 
 def check_origin(request: Request, settings: Settings) -> None:
     """直连入口校验配置来源；本机 CSM 入口校验逐请求签名证明。"""
-    proof = has_csm_session_proof(request)
+    # 单机只承认 Nginx 校验，不处理客户端伪造的宿主证明。
+    proof = settings.auth is not None and has_csm_session_proof(request)
     source = request.headers.get("origin")
     if not source and request.headers.get("referer"):
         try:
@@ -101,13 +90,12 @@ def check_origin(request: Request, settings: Settings) -> None:
         if (not proof and source and origin(source) not in settings.trusted_origins
                 and not same_request_host(request, source)):
             raise ValueError
-        if not proof and settings.auth.forward_all_cookies and request.method not in SAFE_METHODS and not source:
+        if not proof and request.method not in SAFE_METHODS and not source:
             raise ValueError
     except ValueError:
         raise ApiError("CSRF_ORIGIN", "请求来源不允许，请从现有系统项目进入低代码", 403) from None
     fetch_site = request.headers.get("sec-fetch-site")
-    if (fetch_site == "cross-site" or settings.auth.forward_all_cookies
-            and fetch_site is not None and fetch_site != "same-origin"):
+    if fetch_site is not None and fetch_site != "same-origin":
         raise ApiError("CSRF_ORIGIN", "请求来源不允许，请从现有系统项目进入低代码", 403)
 
 
@@ -118,13 +106,11 @@ def binding_cookie_name(settings: Settings) -> str:
 
 
 def request_cookies(request: Request, settings: Settings) -> dict[str, str]:
-    """简写模式自动转发原系统 Cookie；低代码自己的写校验 Cookie 不发往原系统。"""
+    """转发现有系统会话 Cookie，排除低代码自己的写校验 Cookie。"""
     values = request.headers.getlist("cookie")
     raw = "; ".join(values)
     if len(raw) > 16384 or re.search(r"[\x00-\x1f\x7f]", raw):
         raise ApiError("UNAUTHENTICATED", "现有系统会话信息无效", 401)
-    allowed = set(settings.auth.cookie_names)
-    automatic = settings.auth.forward_all_cookies
     binding_name = binding_cookie_name(settings)
     browser_binding = ""
     seen = set()
@@ -134,20 +120,16 @@ def request_cookies(request: Request, settings: Settings) -> dict[str, str]:
             if not part.strip():
                 continue
             if "=" not in part:
-                if automatic:
-                    raise ValueError
-                continue
-            name, unused = part.strip().split("=", 1)
-            if not automatic and name not in allowed:
-                continue
+                raise ValueError
+            name = part.strip().split("=", 1)[0]
             if not COOKIE_NAME.fullmatch(name) or name in seen:
                 raise ValueError
             seen.add(name)
             cookie = SimpleCookie()
             cookie.load(part.strip())
-            if name not in cookie or (not automatic and not cookie[name].value):
+            if name not in cookie:
                 raise ValueError
-            if automatic and name.startswith("lowcode_csrf_"):
+            if name.startswith("lowcode_csrf_"):
                 if name == binding_name:
                     browser_binding = cookie[name].value
                     if not re.fullmatch(r"[0-9a-f]{64}", browser_binding):
@@ -156,10 +138,9 @@ def request_cookies(request: Request, settings: Settings) -> dict[str, str]:
             result[name] = cookie[name].value
     except (CookieError, ValueError):
         raise ApiError("UNAUTHENTICATED", "现有系统会话信息无效，请重新登录", 401) from None
-    if not result or (not automatic and not result.get(settings.auth.session_cookie)):
+    if not result:
         raise ApiError("UNAUTHENTICATED", "请先登录现有系统项目", 401)
-    if automatic:
-        request.state.browser_csrf_cookie = browser_binding
+    request.state.browser_csrf_cookie = browser_binding
     return result
 
 
@@ -213,8 +194,7 @@ def renewal_domain_matches(domain: str, hostname: str) -> bool:
 def keep_renewals(request: Request, headers: httpx.Headers, settings: Settings, values: dict[str, str]):
     """自动续期只接受本次已携带的 Cookie 名；禁止上游新增或改写低代码内部 Cookie。"""
     renewals = []
-    updated = dict(values)
-    hostname = browser_hostname(request, settings) if settings.auth.forward_all_cookies else ""
+    hostname = browser_hostname(request, settings)
     for raw in headers.get_list("set-cookie")[:16]:
         if len(raw) > 8192:
             continue
@@ -224,11 +204,10 @@ def keep_renewals(request: Request, headers: httpx.Headers, settings: Settings, 
         except CookieError:
             continue
         for name, morsel in parsed.items():
-            allowed = values if settings.auth.forward_all_cookies else settings.auth.set_cookie_allowlist
-            if name not in allowed or name.startswith("lowcode_csrf_"):
+            if name not in values or name.startswith("lowcode_csrf_"):
                 continue
             domain = morsel["domain"]
-            if settings.auth.forward_all_cookies and domain and not renewal_domain_matches(domain, hostname):
+            if domain and not renewal_domain_matches(domain, hostname):
                 # 不剥掉异常 Domain 再种入当前站点，避免制造同名 host-only 影子 Cookie。
                 continue
             clean = SimpleCookie()
@@ -236,21 +215,14 @@ def keep_renewals(request: Request, headers: httpx.Headers, settings: Settings, 
             for key in ("expires", "max-age", "secure", "httponly", "samesite"):
                 if morsel[key]:
                     clean[name][key] = morsel[key]
-            path = settings.auth.set_cookie_path
-            if settings.auth.preserve_cookie_path and morsel["path"]:
-                path = morsel["path"]
-                if not path.startswith("/") or len(path) > 2048 or re.search(r"[^\x20-\x7e]|;", path):
-                    continue
+            path = morsel["path"] or "/"
+            if not path.startswith("/") or len(path) > 2048 or re.search(r"[^\x20-\x7e]|;", path):
+                continue
             clean[name]["path"] = path
-            if settings.auth.forward_all_cookies and domain:
+            if domain:
                 clean[name]["domain"] = domain.lower()
-            # 旧完整配置仍剥离 Domain 并固定 Path；默认接入保留可验证的原 Cookie 范围。
             renewals.append(clean[name].OutputString())
-            if name in values:
-                updated[name] = morsel.value
     request.state.renewal_headers = renewals
-    if not settings.auth.forward_all_cookies:
-        request.state.csrf_cookie = updated.get(settings.auth.session_cookie, "")
 
 
 def browser_csrf_binding(request: Request, settings: Settings) -> str:
@@ -263,7 +235,7 @@ def browser_csrf_binding(request: Request, settings: Settings) -> str:
         cookie = SimpleCookie()
         name = binding_cookie_name(settings)
         cookie[name] = binding
-        cookie[name]["path"] = settings.auth.set_cookie_path
+        cookie[name]["path"] = "/"
         cookie[name]["httponly"] = True
         cookie[name]["samesite"] = "Strict"
         source = request.headers.get("origin") or request.headers.get("referer", "")
@@ -300,7 +272,7 @@ async def host_identity(request: Request, settings: Settings, cookies: dict[str,
     """每次请求独立 Cookie 容器；不跨请求缓存认证或共享 HTTP Cookie jar。"""
     # transport 只由进程内测试注入，HTTP 请求参数不能改变回源地址或传输对象。
     transport = getattr(request.app.state, "auth_transport", None)
-    # 融合引擎式接入：每次请求都把浏览器现有 Cookie 原样交给 CSM 查询。
+    # 每次请求都请对接项目校验现有会话，不缓存身份。
     request.state.renewal_headers = []
     headers = {"Cookie": cookie_header(cookies), "Accept": "application/json"}
     # 本机 CSM 代理把签名证明和本次目标一起转给宿主会话接口；
@@ -321,7 +293,7 @@ async def host_identity(request: Request, settings: Settings, cookies: dict[str,
                 or headers["x-lowcode-request-method"] != request.method
                 or headers["x-lowcode-request-path"] != target):
             raise ApiError("UNAUTHENTICATED", "低代码会话证明与请求不匹配", 401)
-    timeout = settings.auth.timeout_seconds
+    timeout = HOST_AUTH_TIMEOUT_SECONDS
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False,
                                  trust_env=False, transport=transport) as client:
         for attempt_timeout in (timeout, min(timeout, HOST_AUTH_RETRY_SECONDS)):
@@ -361,22 +333,24 @@ async def host_identity(request: Request, settings: Settings, cookies: dict[str,
     raise ApiError("HOST_AUTH_UNAVAILABLE", "现有系统身份接口暂不可用，请稍后重试", 503)
 
 
-def normalized_identity(payload, settings: Settings) -> tuple[str, str, tuple[str, ...], frozenset[str]]:
-    config = settings.auth
-    logged_in = field(payload, config.logged_in.path)
-    if logged_in is _MISSING or type(logged_in) is not type(config.logged_in.equals):
-        raise ApiError("HOST_AUTH_INVALID", "现有系统登录状态字段不符合接入配置", 503)
-    if not matches(payload, config.logged_in):
+def normalized_identity(payload) -> tuple[str, str, tuple[str, ...], frozenset[str]]:
+    # 固定协议只认布尔值，拒绝 1、字符串等可被误认为真值的字段。
+    logged_in = payload.get("login_status")
+    if type(logged_in) is not bool:
+        raise ApiError("HOST_AUTH_INVALID", "现有系统登录状态字段不符合接入协议", 503)
+    if not logged_in:
         raise ApiError("UNAUTHENTICATED", "现有系统登录已失效，请重新登录", 401)
-    permitted = field(payload, config.success.path)
-    if permitted is _MISSING or type(permitted) is not type(config.success.equals):
-        raise ApiError("HOST_AUTH_INVALID", "现有系统访问状态字段不符合接入配置", 503)
-    if not matches(payload, config.success):
+    permitted = payload.get("status")
+    if type(permitted) is not bool:
+        raise ApiError("HOST_AUTH_INVALID", "现有系统访问状态字段不符合接入协议", 503)
+    if not permitted:
         raise ApiError("FORBIDDEN", "现有系统未允许当前会话访问", 403)
-    user_id, username, raw_roles = (field(payload, path) for path in (
-        config.user_id_field, config.username_field, config.roles_field))
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise ApiError("HOST_AUTH_INVALID", "现有系统缺少合法的用户身份字段", 503)
+    user_id, username, raw_roles = (data.get(key) for key in ("id", "username", "role"))
     if (type(user_id) not in (str, int) or not str(user_id).strip() or len(str(user_id)) > 128
-            or str(user_id) != str(user_id).strip()
+            or str(user_id) != str(user_id).strip() or str(user_id).startswith("lowcode-local:")
             or re.search(r"[\x00-\x1f\x7f]", str(user_id))
             or not isinstance(username, str) or not username.strip() or len(username) > 256):
         raise ApiError("HOST_AUTH_INVALID", "现有系统用户标识不符合接入配置", 503)
@@ -386,11 +360,9 @@ def normalized_identity(payload, settings: Settings) -> tuple[str, str, tuple[st
             or re.search(r"[\x00-\x1f\x7f]", str(v)) for v in values):
         raise ApiError("HOST_AUTH_INVALID", "现有系统角色字段不符合接入配置", 503)
     roles = tuple(dict.fromkeys(str(v) for v in values))
-    if any(role not in config.role_scopes for role in roles):
-        raise ApiError("FORBIDDEN", "当前现有系统角色未配置低代码权限", 403)
-    scopes = frozenset().union(*(config.role_scopes[role] for role in roles))
-    if set(roles) & config.readonly_roles:
-        scopes = frozenset((READ,))
+    if any(role not in ROLE_SCOPES for role in roles):
+        raise ApiError("FORBIDDEN", "当前现有系统角色没有低代码权限", 403)
+    scopes = frozenset().union(*(ROLE_SCOPES[role] for role in roles))
     return str(user_id), username, roles, scopes
 
 
@@ -436,9 +408,23 @@ async def authenticate(request: Request, session: Session) -> Principal:
         return existing
     settings = request.app.state.settings
     check_origin(request, settings)
-    cookies = request_cookies(request, settings)
-    payload = await host_identity(request, settings, cookies)
-    subject, username, roles, scopes = normalized_identity(payload, settings)
+    if settings.auth is None:
+        # 仅接受独享 Unix socket 上的 Nginx 身份；即使误启动 TCP API 也拒绝该头。
+        username = request.headers.get("x-lowcode-local-user", "")
+        # Uvicorn 在 Unix socket 上可能返回 (路径, None)，但 TCP 总会有端口。
+        server = request.scope.get("server")
+        if (request.scope.get("client") is not None or server not in (None, ("/run/lowcode/api.sock", None))
+                or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,64}", username)):
+            raise ApiError("UNAUTHENTICATED", "请通过 LowCode 单机入口登录", 401)
+        subject = "lowcode-local:" + username
+        roles, scopes = ("publisher",), frozenset((READ, WRITE, PUBLISH))
+        binding = "basic:" + username
+        request.state.csrf_cookie = binding
+    else:
+        cookies = request_cookies(request, settings)
+        payload = await host_identity(request, settings, cookies)
+        subject, username, roles, scopes = normalized_identity(payload)
+        binding = browser_csrf_binding(request, settings)
     integration = session.scalar(select(Integration).where(
         Integration.slug == settings.integration_slug, Integration.enabled.is_(True)))
     if integration is None:
@@ -448,10 +434,7 @@ async def authenticate(request: Request, session: Session) -> Principal:
     if expected_integration is not None and expected_integration != f"{integration.slug}:{integration.id}":
         raise ApiError("INTEGRATION_CHANGED", "低代码环境已切换，请切回原环境保存当前修改，或重新打开页面进入新环境", 409)
     principal = Principal(integration, subject, scopes, username, roles)
-    binding = (browser_csrf_binding(request, settings) if settings.auth.forward_all_cookies
-               else cookies[settings.auth.session_cookie])
     if request.method not in SAFE_METHODS:
-        # 旧配置仍绑定本次原会话 Cookie；简写配置的浏览器绑定值不随原系统续期改变。
         verify_csrf(request, principal, binding, settings)
     request.state.principal = principal
     # 先生成纯字符串；事务回滚后 ORM 对象会过期，响应中间件不能再访问数据库对象。

@@ -1,0 +1,89 @@
+x-backend: &backend
+  image: '@API_IMAGE@'
+  pull_policy: never
+  env_file:
+    - ./env/lowcode_backend.env
+    - ./env/.runtime.env
+  environment:
+    LOWCODE_DB_NAME: /var/lib/lowcode/lowcode.sqlite3
+  volumes:
+    - ./web_backend:/app:ro
+    - ./data:/var/lib/lowcode
+
+services:
+  init:
+    <<: *backend
+    # 防止遗失主库或错挂目录时自动创建一份空库。
+    command:
+      - sh
+      - -ec
+      - |
+        if [ -L "$$LOWCODE_DB_NAME" ] || { [ ! -f "$$LOWCODE_DB_NAME" ] && [ -n "$$(find /var/lib/lowcode -mindepth 1 -maxdepth 1 -print -quit)" ]; }; then
+          echo '数据目录已有文件但没有有效的 lowcode.sqlite3，请先检查原库。' >&2
+          exit 1
+        fi
+        exec python -m lowcode_api.cli init
+    restart: 'no'
+
+  lowcode_api:
+    <<: *backend
+    command: [python, -m, uvicorn, lowcode_api.app:app, --uds, /run/lowcode/api.sock, --workers, '1', --no-proxy-headers]
+    volumes:
+      - ./web_backend:/app:ro
+      - ./data:/var/lib/lowcode
+      - api_socket:/run/lowcode
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect('/run/lowcode/api.sock');
+          s.sendall(b'GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n'); assert s.makefile('rb').readline().split()[1] == b'200'
+      interval: 5s
+      timeout: 4s
+      retries: 15
+    restart: unless-stopped
+
+  lowcode_web:
+    image: '@WEB_IMAGE@'
+    pull_policy: never
+    env_file: ./env/lowcode_backend.env
+    command:
+      - sh
+      - -ec
+      - |
+        # 与后端用同一份接入配置，不要求另选 Nginx 文件。
+        conf=lowcode.conf
+        if [ -n "$${LOWCODE_PROJECT_BASE_URL:-}" ]; then
+          conf=lowcode.noauth.conf
+        fi
+        cp "/etc/lowcode-nginx/$$conf" /etc/nginx/conf.d/default.conf
+        exec /docker-entrypoint.sh nginx -g 'daemon off;'
+    ports:
+      - '127.0.0.1:${LOWCODE_HTTP_PORT:-18080}:80'
+    volumes:
+      - ./frontend/dist:/usr/share/nginx/html:ro
+      - ./frontend/nginx:/etc/lowcode-nginx:ro
+      - ./env/.htpasswd:/etc/nginx/.htpasswd:ro
+      - type: volume
+        source: api_socket
+        target: /run/lowcode
+        read_only: true
+        volume:
+          nocopy: true
+    depends_on:
+      lowcode_api:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1/health']
+      interval: 5s
+      timeout: 4s
+      retries: 15
+    restart: unless-stopped
+
+volumes:
+  api_socket:
