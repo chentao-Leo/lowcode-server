@@ -4,7 +4,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import Request
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, ValidationError, field_validator
 
 from .errors import ApiError
 from .schema import check_json_depth
@@ -37,21 +37,25 @@ class HomeInput(StrictInput):
 class ScreenMetadataInput(StrictInput):
     name: StrictStr | None = Field(default=None, min_length=1, max_length=120)
     description: StrictStr | None = Field(default=None, max_length=1000)
-    expectedRevision: int = Field(ge=1)
+    expectedRevision: StrictInt = Field(ge=1)
 
 
 class DraftInput(StrictInput):
     tree: Any
     schemaVersion: Literal["1.0.0"] = "1.0.0"
-    expectedRevision: int = Field(ge=1)
+    expectedRevision: StrictInt = Field(ge=1)
 
 
 class VersionInput(StrictInput):
-    expectedRevision: int = Field(ge=1)
+    expectedRevision: StrictInt = Field(ge=1)
     note: StrictStr = Field(default="", max_length=500)
 
 
 class RevisionInput(StrictInput):
+    expectedRevision: StrictInt = Field(ge=1)
+
+
+class QueryRevisionInput(StrictInput):
     expectedRevision: int = Field(ge=1)
 
 
@@ -60,6 +64,13 @@ class ReleaseInput(StrictInput):
     rendererVersion: StrictStr = Field(max_length=120, pattern=r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
     access: Literal["private", "public"] = "private"
 
+    @field_validator("rendererVersion")
+    @classmethod
+    def validate_renderer_version(cls, value: str) -> str:
+        if ".." in value or "//" in value:
+            raise ValueError("rendererVersion 不能包含 .. 或连续斜杠")
+        return value
+
 
 class MemberInput(StrictInput):
     externalUserId: StrictStr = Field(min_length=1, max_length=128, pattern=r"^[^\x00-\x1f\x7f]+$")
@@ -67,7 +78,7 @@ class MemberInput(StrictInput):
 
 
 class MembersInput(StrictInput):
-    expectedRevision: int = Field(ge=1)
+    expectedRevision: StrictInt = Field(ge=1)
     members: list[MemberInput] = Field(max_length=200)
 
 
@@ -80,7 +91,7 @@ class DefinitionInput(StrictInput):
 
 
 class ComponentVersionInput(DefinitionInput):
-    expectedRevision: int = Field(ge=1)
+    expectedRevision: StrictInt = Field(ge=1)
 
 
 def reject_constant(_):
@@ -131,6 +142,10 @@ async def read_input(model, request: Request, data=None):
     try:
         return model.model_validate(data)
     except ValidationError as exc:
-        details = [{"field": ".".join(str(part) for part in error["loc"]), "message": error["msg"]}
-                   for error in exc.errors(include_url=False, include_context=False, include_input=False)]
+        details = [{
+            "field": ".".join(str(part) for part in error["loc"]),
+            "message": error["msg"],
+            "loc": list(error["loc"]),
+            "type": error["type"],
+        } for error in exc.errors(include_url=False, include_context=False, include_input=False)]
         raise ApiError("VALIDATION_ERROR", "请求参数无效", 400, details)

@@ -26,6 +26,15 @@ def success(request: Request, data=None, status: int = 200) -> JSONResponse:
                                          "requestId": getattr(request.state, "request_id", "")}), status_code=status)
 
 
+def with_security_headers(response: JSONResponse, request: Request) -> JSONResponse:
+    """为绕过响应中间件的错误响应补齐安全头与请求跟踪标识。"""
+    response.headers["X-Request-ID"] = getattr(request.state, "request_id", "")
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["Vary"] = "Cookie"
+    return response
+
+
 def failure(request: Request, code: str, message: str, status: int, details=None) -> JSONResponse:
     return JSONResponse(jsonable_encoder({"status": False,
         "error": {"code": code, "message": message, "details": details},
@@ -40,8 +49,13 @@ def install_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, exc):
-        # Pydantic 的 input 可能是整份大屏或凭据，只返回位置与错误类别。
-        details = [{"loc": list(e["loc"]), "type": e["type"]} for e in exc.errors()]
+        # Pydantic 的 input 可能是整份大屏或凭据，只返回位置、字段与错误类别。
+        details = [{
+            "field": ".".join(str(part) for part in e["loc"]),
+            "message": e.get("msg", ""),
+            "loc": list(e["loc"]),
+            "type": e["type"],
+        } for e in exc.errors()]
         return failure(request, "VALIDATION_ERROR", "请求参数不符合要求", 400, details)
 
     @app.exception_handler(HTTPException)
@@ -68,12 +82,8 @@ def install_handlers(app: FastAPI) -> None:
     async def internal_error(request, exc):
         logger.error("request_failed request_id=%s type=%s", getattr(request.state, "request_id", ""),
                      type(exc).__name__)
-        response = failure(request, "INTERNAL_ERROR", "服务内部错误", 500)
+        response = with_security_headers(failure(request, "INTERNAL_ERROR", "服务内部错误", 500), request)
         # 通用异常由最外层处理，会绕过响应中间件；仍须回传本请求已取得的会话续期。
-        response.headers["X-Request-ID"] = getattr(request.state, "request_id", "")
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "same-origin"
-        response.headers["Vary"] = "Cookie"
         for value in getattr(request.state, "renewal_headers", []):
             response.headers.append("Set-Cookie", value)
         refreshed_csrf = getattr(request.state, "csrf_response_token", None)

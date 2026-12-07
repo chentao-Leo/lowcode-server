@@ -1,12 +1,18 @@
 """根据部署模式描述 Basic Auth 或外部会话，写入均需 CSRF。"""
 import copy
+import functools
 import json
 from pathlib import Path
 
 
+@functools.lru_cache(maxsize=1)
+def _openapi_template():
+    path = Path(__file__).resolve().parent.parent / "docs" / "openapi.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def build_openapi(app):
-    document = json.loads((Path(__file__).resolve().parent.parent / "docs" / "openapi.json").read_text(encoding="utf-8"))
-    document = copy.deepcopy(document)
+    document = copy.deepcopy(_openapi_template())
     document["info"]["version"] = "0.2.0"
     document["info"]["description"] = "现有系统同源 Cookie 会话认证；GET /api/v1/auth/me 初始化用户与 CSRF。写请求携带 X-Lowcode-CSRF，无登录页和访问令牌交换。"
     components = document.setdefault("components", {})
@@ -29,7 +35,8 @@ def build_openapi(app):
                 continue
             if path == "/health" or (path == "/api/v1/openapi.json" and auth is not None):
                 operation["security"] = []
-            elif "/runtime/releases/" in path and app.state.settings.allow_public_releases:
+            elif ("/runtime/releases/" in path and app.state.settings.allow_public_releases
+                  and app.state.settings.allow_public):
                 operation["security"] = [{identity_scheme: []}, {}]
             elif method in ("post", "put", "patch", "delete"):
                 operation["security"] = [{identity_scheme: [], "csrfHeader": []}]

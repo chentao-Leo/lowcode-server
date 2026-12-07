@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import delete, exists, func, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from .auth import PUBLISH, READ, WRITE, authenticate
 from .database import Database
@@ -18,8 +18,8 @@ from .presentation import (archive_data, component_data, component_version_data,
                            release_data, screen_data, version_data)
 from .schema import validate_archive, validate_tree
 from .validation import (ArchiveInput, ComponentVersionInput, DefinitionInput, DraftInput, HomeInput,
-                         MembersInput, ReleaseInput, RevisionInput, ScreenInput, ScreenMetadataInput,
-                         VersionInput, read_input)
+                         MembersInput, QueryRevisionInput, ReleaseInput, RevisionInput, ScreenInput,
+                         ScreenMetadataInput, VersionInput, read_input)
 
 router = APIRouter(prefix="/api/v1")
 
@@ -34,8 +34,9 @@ async def get_principal(request: Request, session: Session = Depends(get_session
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         # 回源鉴权已完成才取得写锁，锁内重新读取项目状态并检查对象权限。
         Database.begin_write(session)
-        if not user.integration.enabled:
-            raise ApiError("UNAUTHENTICATED", "接入项目已停用", 401)
+        integration = session.get(Integration, user.integration.id)
+        if integration is None or not integration.enabled:
+            raise ApiError("INTEGRATION_UNAVAILABLE", "低代码接入项目未初始化或已停用", 503)
     return user
 
 
@@ -123,7 +124,7 @@ async def home_get(request: Request, session: Session = Depends(get_session, sco
 @router.put("/home")
 async def home_set(request: Request, session: Session = Depends(get_session, scope="function"), user=Depends(get_principal)):
     data = await read_input(HomeInput, request)
-    screen = get_screen(session, user, data.screenId, WRITE, owner_only=True)
+    screen = get_screen(session, user, data.screenId, PUBLISH, owner_only=True)
     home = session.get(IntegrationHome, user.integration.id)
     if home:
         home.screen_id, home.updated_at = screen.id, utcnow()
@@ -135,10 +136,11 @@ async def home_set(request: Request, session: Session = Depends(get_session, sco
 
 @router.delete("/home")
 async def home_clear(request: Request, session: Session = Depends(get_session, scope="function"), user=Depends(get_principal)):
-    require_scope(user, WRITE)
+    require_scope(user, PUBLISH)
     home = session.get(IntegrationHome, user.integration.id)
     if home:
-        screen = get_screen(session, user, home.screen_id, WRITE, owner_only=True)
+        screen = session.scalar(select(Screen).where(
+            Screen.id == home.screen_id, Screen.integration_id == user.integration.id))
         session.delete(home)
         record(session, request, user, "home.clear", screen)
     return success(request, {"screen": None, "unavailable": False})
@@ -205,7 +207,7 @@ async def screen_metadata(request: Request, screen_id: UUID, session: Session = 
 
 @router.delete("/screens/{screen_id}")
 async def screen_delete(request: Request, screen_id: UUID, session: Session = Depends(get_session, scope="function"), user=Depends(get_principal)):
-    data = await read_input(RevisionInput, request, dict(request.query_params))
+    data = await read_input(QueryRevisionInput, request, dict(request.query_params))
     screen = get_screen(session, user, screen_id, WRITE, owner_only=True)
     now = utcnow()
     change_screen(session, user, screen, data.expectedRevision, deleted_at=now)
@@ -252,7 +254,9 @@ async def members_set(request: Request, screen_id: UUID, session: Session = Depe
 @router.get("/screens/{screen_id}/versions")
 async def versions_get(request: Request, screen_id: UUID, session: Session = Depends(get_session, scope="function"), user=Depends(get_principal)):
     screen = get_screen(session, user, screen_id)
-    return page(request, session, select(ScreenVersion).where(ScreenVersion.screen_id == screen.id).order_by(ScreenVersion.number.desc()), version_data)
+    query = (select(ScreenVersion).options(defer(ScreenVersion.tree))
+             .where(ScreenVersion.screen_id == screen.id).order_by(ScreenVersion.number.desc()))
+    return page(request, session, query, version_data)
 
 
 @router.post("/screens/{screen_id}/versions")
@@ -395,7 +399,7 @@ async def components_get(request: Request, session: Session = Depends(get_sessio
     require_scope(user, READ)
     search = request.query_params.get("search", "").strip()
     if len(search) > 120:
-        raise ApiError("VALIDATION_ERROR", "搜索内容不能超过 120 字符")
+        raise ApiError("INVALID_SEARCH", "搜索内容不能超过 120 个字符")
     query = select(LibraryComponent).where(LibraryComponent.integration_id == user.integration.id, LibraryComponent.active.is_(True))
     if search:
         query = query.where(LibraryComponent.title.contains(search, autoescape=True))
@@ -457,6 +461,13 @@ async def component_version_create(request: Request, component_id: UUID, session
 
 @router.get("/library/components/{component_id}/versions/{number}")
 async def component_version_get(request: Request, component_id: UUID, number: int, session: Session = Depends(get_session, scope="function"), user=Depends(get_principal)):
+    if number < 1:
+        raise ApiError("VALIDATION_ERROR", "组件版本号必须为正整数", 400, [{
+            "field": "path.number",
+            "message": "组件版本号必须为正整数",
+            "loc": ["path", "number"],
+            "type": "greater_than_equal",
+        }])
     component = get_component(session, user, component_id)
     version = session.scalar(select(LibraryComponentVersion).where(LibraryComponentVersion.component_id == component.id,
                                                                   LibraryComponentVersion.number == number))
@@ -472,7 +483,8 @@ async def component_disable(request: Request, component_id: UUID, session: Sessi
     if not component.active:
         return success(request, component_data(component))
     result = session.execute(update(LibraryComponent).where(LibraryComponent.id == component.id,
-        LibraryComponent.active.is_(True), LibraryComponent.revision == data.expectedRevision).values(active=False, updated_at=utcnow())
+        LibraryComponent.active.is_(True), LibraryComponent.revision == data.expectedRevision).values(
+        active=False, revision=LibraryComponent.revision + 1, updated_at=utcnow())
         .execution_options(synchronize_session=False))
     if result.rowcount != 1:
         raise ApiError("REVISION_CONFLICT", "组件已更新，请刷新后重试", 409)

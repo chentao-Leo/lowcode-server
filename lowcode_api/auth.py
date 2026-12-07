@@ -8,6 +8,7 @@ import logging
 import re
 import secrets
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from http.cookies import CookieError, SimpleCookie
 from urllib.parse import urlsplit
@@ -86,17 +87,30 @@ def check_origin(request: Request, settings: Settings) -> None:
             source = parsed.scheme + "://" + parsed.netloc
         except ValueError:
             source = "null"
+    trusted = False
     try:
-        if (not proof and source and origin(source) not in settings.trusted_origins
-                and not same_request_host(request, source)):
-            raise ValueError
-        if not proof and request.method not in SAFE_METHODS and not source:
+        if source:
+            checked = origin(source)
+            trusted = checked in settings.trusted_origins or same_request_host(request, source)
+            if not proof and not trusted:
+                raise ValueError
+        elif not proof and request.method not in SAFE_METHODS:
             raise ValueError
     except ValueError:
         raise ApiError("CSRF_ORIGIN", "请求来源不允许，请从现有系统项目进入低代码", 403) from None
     fetch_site = request.headers.get("sec-fetch-site")
-    if fetch_site is not None and fetch_site != "same-origin":
-        raise ApiError("CSRF_ORIGIN", "请求来源不允许，请从现有系统项目进入低代码", 403)
+    if fetch_site is None or fetch_site == "same-origin" or proof or trusted:
+        return
+    if request.method in SAFE_METHODS and (
+        fetch_site == "none"
+        or (
+            fetch_site in ("same-site", "cross-site")
+            and (request.headers.get("sec-fetch-mode") or "").strip().lower() == "navigate"
+            and (request.headers.get("sec-fetch-dest") or "").strip().lower() in ("", "document")
+        )
+    ):
+        return
+    raise ApiError("CSRF_ORIGIN", "请求来源不允许，请从现有系统项目进入低代码", 403)
 
 
 def binding_cookie_name(settings: Settings) -> str:
@@ -105,7 +119,7 @@ def binding_cookie_name(settings: Settings) -> str:
     return "lowcode_csrf_" + suffix
 
 
-def request_cookies(request: Request, settings: Settings) -> dict[str, str]:
+def request_cookies(request: Request, settings: Settings) -> list[tuple[str, str]]:
     """转发现有系统会话 Cookie，排除低代码自己的写校验 Cookie。"""
     values = request.headers.getlist("cookie")
     raw = "; ".join(values)
@@ -113,29 +127,31 @@ def request_cookies(request: Request, settings: Settings) -> dict[str, str]:
         raise ApiError("UNAUTHENTICATED", "现有系统会话信息无效", 401)
     binding_name = binding_cookie_name(settings)
     browser_binding = ""
-    seen = set()
-    result = {}
+    result: list[tuple[str, str]] = []
     try:
         for part in raw.split(";"):
-            if not part.strip():
+            item = part.strip()
+            if not item:
                 continue
-            if "=" not in part:
+            if "=" not in item:
                 raise ValueError
-            name = part.strip().split("=", 1)[0]
-            if not COOKIE_NAME.fullmatch(name) or name in seen:
-                raise ValueError
-            seen.add(name)
-            cookie = SimpleCookie()
-            cookie.load(part.strip())
-            if name not in cookie:
+            name, value = item.split("=", 1)
+            if not COOKIE_NAME.fullmatch(name):
                 raise ValueError
             if name.startswith("lowcode_csrf_"):
                 if name == binding_name:
+                    if browser_binding:
+                        raise ValueError
+                    cookie = SimpleCookie()
+                    cookie.load(item)
+                    if name not in cookie:
+                        raise ValueError
                     browser_binding = cookie[name].value
                     if not re.fullmatch(r"[0-9a-f]{64}", browser_binding):
                         raise ValueError
                 continue
-            result[name] = cookie[name].value
+            # 非 lowcode_csrf_ Cookie 允许同名及特殊字符原样透传，避免因无关/统计 Cookie 误判 401。
+            result.append((name, value))
     except (CookieError, ValueError):
         raise ApiError("UNAUTHENTICATED", "现有系统会话信息无效，请重新登录", 401) from None
     if not result:
@@ -144,11 +160,14 @@ def request_cookies(request: Request, settings: Settings) -> dict[str, str]:
     return result
 
 
-def cookie_header(values: dict[str, str]) -> str:
-    cookie = SimpleCookie()
-    for key, value in values.items():
-        cookie[key] = value
-    return "; ".join(m.OutputString() for m in cookie.values())
+def cookie_header(values: Mapping[str, str] | Sequence[tuple[str, str]]) -> str:
+    items = values.items() if isinstance(values, Mapping) else values
+    pairs = []
+    for key, value in items:
+        if not COOKIE_NAME.fullmatch(key) or re.search(r"[\x00-\x1f\x7f;]", value):
+            raise ValueError("Invalid cookie pair")
+        pairs.append(f"{key}={value}")
+    return "; ".join(pairs)
 
 
 def browser_hostname(request: Request, settings: Settings) -> str:
@@ -191,10 +210,12 @@ def renewal_domain_matches(domain: str, hostname: str) -> bool:
     return "." in normalized and not re.fullmatch(r"[0-9.]+", hostname) and hostname.endswith("." + normalized)
 
 
-def keep_renewals(request: Request, headers: httpx.Headers, settings: Settings, values: dict[str, str]):
+def keep_renewals(request: Request, headers: httpx.Headers, settings: Settings,
+                  values: Mapping[str, str] | Sequence[tuple[str, str]]):
     """自动续期只接受本次已携带的 Cookie 名；禁止上游新增或改写低代码内部 Cookie。"""
     renewals = []
     hostname = browser_hostname(request, settings)
+    allowed_names = set(values.keys()) if isinstance(values, Mapping) else {name for name, _ in values}
     for raw in headers.get_list("set-cookie")[:16]:
         if len(raw) > 8192:
             continue
@@ -204,7 +225,7 @@ def keep_renewals(request: Request, headers: httpx.Headers, settings: Settings, 
         except CookieError:
             continue
         for name, morsel in parsed.items():
-            if name not in values or name.startswith("lowcode_csrf_"):
+            if name not in allowed_names or name.startswith("lowcode_csrf_"):
                 continue
             domain = morsel["domain"]
             if domain and not renewal_domain_matches(domain, hostname):
@@ -239,8 +260,15 @@ def browser_csrf_binding(request: Request, settings: Settings) -> str:
         cookie[name]["httponly"] = True
         cookie[name]["samesite"] = "Strict"
         source = request.headers.get("origin") or request.headers.get("referer", "")
-        if source.startswith("https://") or (not source and all(
-                value.startswith("https://") for value in settings.trusted_origins)):
+        proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+        scheme = getattr(getattr(request, "url", None), "scheme", "")
+        is_https = source.startswith("https://") or proto == "https" or scheme == "https"
+        if is_https or (
+            not source
+            and not proto
+            and bool(settings.trusted_origins)
+            and all(value.startswith("https://") for value in settings.trusted_origins)
+        ):
             cookie[name]["secure"] = True
         request.state.renewal_headers.append(cookie[name].OutputString())
     request.state.csrf_cookie = binding
@@ -268,7 +296,8 @@ def strict_identity_json(raw: bytes):
         raise ApiError("HOST_AUTH_INVALID", "现有系统身份接口返回格式不符合接入配置", 503) from None
 
 
-async def host_identity(request: Request, settings: Settings, cookies: dict[str, str]):
+async def host_identity(request: Request, settings: Settings,
+                        cookies: Mapping[str, str] | Sequence[tuple[str, str]]):
     """每次请求独立 Cookie 容器；不跨请求缓存认证或共享 HTTP Cookie jar。"""
     # transport 只由进程内测试注入，HTTP 请求参数不能改变回源地址或传输对象。
     transport = getattr(request.app.state, "auth_transport", None)

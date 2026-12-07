@@ -2,16 +2,18 @@
 from __future__ import annotations
 
 import secrets
+import sqlite3
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .auth import authenticate, csrf_token
 from .business import get_session, router
 from .database import validate
-from .errors import failure, install_handlers, success
+from .errors import ApiError, failure, install_handlers, success, with_security_headers
 from .settings import Settings, load_settings
 
 
@@ -37,7 +39,8 @@ class RequestContext:
             chunk = message.get("body", b"")
             size += len(chunk)
             if size > maximum:
-                response = failure(request, "PAYLOAD_TOO_LARGE", "请求内容超过大小限制", 413)
+                response = with_security_headers(
+                    failure(request, "PAYLOAD_TOO_LARGE", "请求内容超过大小限制", 413), request)
                 await response(scope, receive, send)
                 return
             chunks.append(chunk)
@@ -46,7 +49,8 @@ class RequestContext:
         if size and request.method not in ("GET", "HEAD", "OPTIONS"):
             media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             if media_type != "application/json":
-                response = failure(request, "UNSUPPORTED_MEDIA_TYPE", "请求内容必须为 application/json", 415)
+                response = with_security_headers(
+                    failure(request, "UNSUPPORTED_MEDIA_TYPE", "请求内容必须为 application/json", 415), request)
                 await response(scope, receive, send)
                 return
         buffered, consumed = b"".join(chunks), False
@@ -67,10 +71,19 @@ class RequestContext:
                                 (b"referrer-policy", b"same-origin")))
                 if b"cache-control" not in names:
                     headers.append((b"cache-control", b"no-store"))
-                # 私有身份由 Cookie 决定，缓存不得跨用户复用。
-                vary = [v.decode("latin-1") for k, v in headers if k.lower() == b"vary"]
+                # 私有身份由 Cookie 决定，缓存不得跨用户复用；按逗号项去重避免出现 Cookie, Cookie。
+                vary_items, seen_vary = [], set()
+                for k, v in headers:
+                    if k.lower() == b"vary":
+                        for item in v.decode("latin-1").split(","):
+                            cleaned = item.strip()
+                            if cleaned and cleaned.lower() not in seen_vary:
+                                seen_vary.add(cleaned.lower())
+                                vary_items.append(cleaned)
+                if "cookie" not in seen_vary:
+                    vary_items.append("Cookie")
                 headers = [(k, v) for k, v in headers if k.lower() != b"vary"]
-                headers.append((b"vary", (", ".join(vary + ["Cookie"])).encode("latin-1")))
+                headers.append((b"vary", ", ".join(vary_items).encode("latin-1")))
                 for value in state.get("renewal_headers", []):
                     headers.append((b"set-cookie", value.encode("latin-1")))
                 refreshed_csrf = state.get("csrf_response_token")
@@ -104,7 +117,10 @@ def create_app(settings: Settings | None = None, auth_transport=None) -> FastAPI
 
     @application.get("/health")
     async def health(request: Request):
-        request.app.state.database.check()
+        try:
+            request.app.state.database.check()
+        except (OSError, RuntimeError, sqlite3.Error, SQLAlchemyError):
+            raise ApiError("DATABASE_UNAVAILABLE", "数据库暂不可用", 503) from None
         return success(request, {"service": "lowcode-server", "version": "0.2.0", "database": "ok"})
 
     @application.get("/api/v1/auth/me")

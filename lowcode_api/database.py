@@ -164,15 +164,18 @@ def preflight(settings):
             if time.monotonic() - started > 45:
                 raise RuntimeError("SQLite 升级预检超时；原服务尚未停止，请稍后重试")
 
-        reader = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=10)
-        writer = sqlite3.connect(snapshot)
+        reader = writer = None
         try:
+            reader = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=10)
+            writer = sqlite3.connect(snapshot)
             reader.backup(writer, pages=256, progress=progress, sleep=0.02)
             if writer.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise RuntimeError("SQLite 升级预检失败：原数据库完整性异常")
         finally:
-            writer.close()
-            reader.close()
+            if writer is not None:
+                writer.close()
+            if reader is not None:
+                reader.close()
         candidate = Database(snapshot)
         try:
             validate_schema(candidate)
@@ -197,13 +200,24 @@ def backup_sqlite(db_path, output):
     if target.exists() or source == target:
         raise RuntimeError("备份目标必须是一个尚不存在的新文件")
     target.parent.mkdir(parents=True, exist_ok=True)
-    reader = sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=20)
-    writer = sqlite3.connect(target)
+    fd, temp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    os.close(fd)
+    temp_path = Path(temp_name)
+    reader = writer = None
     try:
-        reader.backup(writer, pages=256, sleep=0.02)
-        if writer.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            raise RuntimeError("备份完整性检查失败")
-    finally:
-        writer.close()
-        reader.close()
+        try:
+            reader = sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=20)
+            writer = sqlite3.connect(temp_path)
+            reader.backup(writer, pages=256, sleep=0.02)
+            if writer.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise RuntimeError("备份完整性检查失败")
+        finally:
+            if writer is not None:
+                writer.close()
+            if reader is not None:
+                reader.close()
+        os.replace(temp_path, target)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
     return target

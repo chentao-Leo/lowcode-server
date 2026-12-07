@@ -117,10 +117,12 @@ def load_settings() -> Settings:
         except ValueError:
             raise ValueError(env + " 超出允许范围") from None
 
+    allow_public_releases = auth is not None and env_bool("LOWCODE_ALLOW_PUBLIC_RELEASES")
     return Settings(
         db_path=os.environ.get("LOWCODE_DB_NAME", ".data/lowcode.sqlite3"), secret_key=secret,
-        integration_slug=slug, integration_name=name, allow_admin=False, allow_public=False,
-        allow_public_releases=auth is not None and env_bool("LOWCODE_ALLOW_PUBLIC_RELEASES"),
+        integration_slug=slug, integration_name=name, allow_admin=False,
+        allow_public=allow_public_releases,
+        allow_public_releases=allow_public_releases,
         trusted_origins=tuple(dict.fromkeys(origin(o) for o in origins)),
         auth=auth,
         max_schema_bytes=limit("LOWCODE_MAX_SCHEMA_BYTES", 2097152, 16777216),
