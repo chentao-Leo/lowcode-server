@@ -1,0 +1,21 @@
+services:
+  lowcode:
+    image: '@ALLINONE_IMAGE@'
+    pull_policy: never
+    env_file:
+      - ./env/lowcode_backend.env
+      - ./env/.runtime.env
+    environment:
+      LOWCODE_DB_ENGINE: sqlite
+      LOWCODE_DB_NAME: /var/lib/lowcode/lowcode.sqlite3
+    ports:
+      - '127.0.0.1:${LOWCODE_HTTP_PORT:-18080}:80'
+    volumes:
+      - ./data:/var/lib/lowcode
+      - ./env/.htpasswd:/etc/nginx/.htpasswd:ro
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1/health']
+      interval: 5s
+      timeout: 4s
+      retries: 15
+    restart: unless-stopped

@@ -578,6 +578,69 @@ class ValidationAndBoundaryTests(unittest.TestCase):
         vary_vals = [v.decode() for k, v in sent_ok[0]['headers'] if k.lower() == b'vary']
         self.assertEqual(vary_vals, ['Accept-Encoding, Cookie'])
 
+    def test_standalone_local_user_transport_boundary(self):
+        from lowcode_api.auth import authenticate, is_loopback_request
+        from lowcode_api.errors import ApiError as RealApiError
+
+        integration = SimpleNamespace(id='int-1', slug='project', name='LowCode', enabled=True, allow_admin=False)
+
+        class FakeSession:
+            def scalar(self, *_args, **_kwargs):
+                return integration
+
+        def make_req(scope, user='admin'):
+            settings = SimpleNamespace(
+                auth=None,
+                integration_slug='project',
+                trusted_origins=(),
+                secret_key='k' * 64,
+                csrf_ttl_seconds=3600,
+            )
+            headers = FakeHeaders([('host', '127.0.0.1:18080'), ('x-lowcode-local-user', user)])
+            return SimpleNamespace(
+                method='GET',
+                headers=headers,
+                scope=scope,
+                url=SimpleNamespace(scheme='http', netloc='127.0.0.1:18080', hostname='127.0.0.1'),
+                app=SimpleNamespace(state=SimpleNamespace(settings=settings)),
+                state=SimpleNamespace(),
+            )
+
+        # Loopback IPv4 (127.0.0.1) and IPv6 (::1) are allowed.
+        for loopback_scope in (
+            {'client': ('127.0.0.1', 54321), 'server': ('127.0.0.1', 8000)},
+            {'client': ('::1', 54321), 'server': ('::1', 8000)},
+        ):
+            with self.subTest(loopback_scope=loopback_scope):
+                req = make_req(loopback_scope)
+                self.assertTrue(is_loopback_request(req))
+                principal = asyncio.run(authenticate(req, FakeSession()))
+                self.assertEqual(principal.username, 'admin')
+
+        # Non-loopback clients are rejected with 401.
+        for non_loopback_scope in (
+            {'client': ('10.0.0.2', 54321), 'server': ('127.0.0.1', 8000)},
+            {'client': ('192.168.1.10', 54321), 'server': ('0.0.0.0', 8000)},
+        ):
+            with self.subTest(non_loopback_scope=non_loopback_scope), self.assertRaises(RealApiError) as ctx:
+                req = make_req(non_loopback_scope)
+                self.assertFalse(is_loopback_request(req))
+                asyncio.run(authenticate(req, FakeSession()))
+            self.assertEqual(ctx.exception.status_code, 401)
+            self.assertEqual(ctx.exception.message, '请通过 LowCode Nginx 入口登录')
+
+        # Legacy Unix socket scopes (client=None) are rejected with 401.
+        for unix_scope in (
+            {'client': None, 'server': ('/run/lowcode/api.sock', None)},
+            {'client': None, 'server': None},
+        ):
+            with self.subTest(unix_scope=unix_scope), self.assertRaises(RealApiError) as ctx:
+                req = make_req(unix_scope)
+                self.assertFalse(is_loopback_request(req))
+                asyncio.run(authenticate(req, FakeSession()))
+            self.assertEqual(ctx.exception.status_code, 401)
+            self.assertEqual(ctx.exception.message, '请通过 LowCode Nginx 入口登录')
+
 
 if __name__ == '__main__':
     unittest.main()

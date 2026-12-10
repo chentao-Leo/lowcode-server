@@ -430,6 +430,12 @@ def verify_csrf(request: Request, principal: Principal, cookie: str, settings: S
         raise ApiError("CSRF_INVALID", "写入校验失效，请刷新会话后重试", 403) from None
 
 
+def is_loopback_request(request: Request) -> bool:
+    """只接受本机 Nginx 环回转发的请求。"""
+    client = request.scope.get("client")
+    return client is not None and len(client) >= 1 and client[0] in ("127.0.0.1", "::1")
+
+
 async def authenticate(request: Request, session: Session) -> Principal:
     """同一次请求复用身份；浏览器提交的用户、角色和旧 Bearer 均不参与认证。"""
     existing = getattr(request.state, "principal", None)
@@ -438,13 +444,10 @@ async def authenticate(request: Request, session: Session) -> Principal:
     settings = request.app.state.settings
     check_origin(request, settings)
     if settings.auth is None:
-        # 仅接受独享 Unix socket 上的 Nginx 身份；即使误启动 TCP API 也拒绝该头。
+        # 仅接受本机 Nginx 环回转发的登录身份，拒绝非环回直连伪造该头。
         username = request.headers.get("x-lowcode-local-user", "")
-        # Uvicorn 在 Unix socket 上可能返回 (路径, None)，但 TCP 总会有端口。
-        server = request.scope.get("server")
-        if (request.scope.get("client") is not None or server not in (None, ("/run/lowcode/api.sock", None))
-                or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,64}", username)):
-            raise ApiError("UNAUTHENTICATED", "请通过 LowCode 单机入口登录", 401)
+        if not is_loopback_request(request) or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,64}", username):
+            raise ApiError("UNAUTHENTICATED", "请通过 LowCode Nginx 入口登录", 401)
         subject = "lowcode-local:" + username
         roles, scopes = ("publisher",), frozenset((READ, WRITE, PUBLISH))
         binding = "basic:" + username
